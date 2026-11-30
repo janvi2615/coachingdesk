@@ -1,5 +1,7 @@
 """Database operations for Stage 4: Institute UPI settings, student fees, and AI papers."""
 
+from __future__ import annotations
+
 import calendar
 import re
 from dataclasses import dataclass, field
