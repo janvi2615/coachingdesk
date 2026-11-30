@@ -1,0 +1,77 @@
+"""Environment-based settings.
+
+Secret values use SecretStr so they do not appear when settings are printed.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _repo_root() -> Path | None:
+    for parent in Path(__file__).resolve().parents:
+        if (parent / ".git").exists() or (parent / "pyproject.toml").exists():
+            return parent
+    return None
+
+
+def _find_env_file() -> Path | None:
+    root = _repo_root()
+    if root is not None:
+        env_candidate = root / ".env"
+        if env_candidate.is_file():
+            return env_candidate
+    local_candidate = Path(".env")
+    if local_candidate.is_file():
+        return local_candidate
+    return None
+
+
+class Settings(BaseSettings):
+    """Values read from the environment and, when present, the repo `.env` file."""
+
+    model_config = SettingsConfigDict(
+        env_file=_find_env_file(),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "CoachingDesk"
+    environment: str = "development"
+    cors_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
+    supabase_url: str | None = None
+    supabase_jwt_secret: SecretStr | None = None
+    supabase_service_role_key: SecretStr | None = None
+    supabase_jwt_audience: str = "authenticated"
+    student_auth_secret: SecretStr | None = None
+    jwks_cache_ttl_seconds: int = 300
+    database_url: SecretStr | None = None
+    gemini_api_key: SecretStr | None = Field(default=None)
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def normalized_supabase_url(self) -> str | None:
+        if not self.supabase_url:
+            return None
+        cleaned = self.supabase_url.strip().rstrip("/")
+        return cleaned or None
+
+    @property
+    def supabase_jwks_url(self) -> str | None:
+        base = self.normalized_supabase_url
+        return f"{base}/auth/v1/.well-known/jwks.json" if base else None
+
+    @property
+    def supabase_jwt_issuer(self) -> str | None:
+        base = self.normalized_supabase_url
+        return f"{base}/auth/v1" if base else None
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

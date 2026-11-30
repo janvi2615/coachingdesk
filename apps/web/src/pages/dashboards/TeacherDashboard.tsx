@@ -1,0 +1,1931 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Award,
+  BookOpen,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileText,
+  Megaphone,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+
+import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
+import { TopBar } from "../../components/TopBar";
+import {
+  createBatchMaterial,
+  createBatchTest,
+  deleteAiPaper,
+  deleteMaterial,
+  generateAiPaper,
+  getBatchAttendance,
+  listBatchAiPapers,
+  listBatches,
+  listBatchMaterials,
+  listBatchTests,
+  listNotices,
+  publishBatchAiPaper,
+  saveBatchAttendance,
+} from "../../lib/operationsClient";
+import { printPracticePaper } from "../../lib/printPaper";
+import { uploadCoachingAsset } from "../../lib/storage";
+import { buildAbsenteeAlertMessage, buildWhatsAppUrl } from "../../lib/whatsapp";
+import type {
+  AttendanceEntryItem,
+  AttendanceStatus,
+  BatchItem,
+  GeneratedPaperItem,
+  InstituteMembership,
+  MaterialType,
+  NoticeItem,
+  PaperDifficulty,
+  PublishedPaperItem,
+  QuestionTypeChoice,
+  StudyMaterialItem,
+  TestItem,
+} from "../../types/api";
+
+interface TeacherDashboardProps {
+  userEmail: string | null;
+  accessToken: string | null;
+  memberships: InstituteMembership[];
+  activeMembership: InstituteMembership;
+  onSelectInstitute: (instituteId: string) => void;
+  onSwitchToOwnerView?: () => void;
+  onSignOut: () => void;
+}
+
+type TeacherTab = "attendance" | "marks" | "materials" | "ai_generator" | "notices";
+
+const QUESTION_TYPE_LABELS: Record<QuestionTypeChoice, string> = {
+  mcq: "MCQ (Objective)",
+  short_answer: "Short Answer",
+  long_answer: "Long Answer",
+  mixed: "Mixed Pattern",
+};
+
+const STAFF_TITLES: Record<string, string> = {
+  owner: "Teacher Workspace",
+  admin: "Teacher Workspace",
+  faculty: "Teacher Workspace",
+  counselor: "Counselor Desk",
+  front_desk: "Front Desk Workspace",
+};
+
+const MATERIAL_LABELS: Record<MaterialType, { label: string; badge: string }> = {
+  notes: { label: "Class Notes", badge: "bg-indigo-50 text-indigo-700" },
+  sample_paper: { label: "Sample Paper", badge: "bg-amber-50 text-amber-800" },
+  homework: { label: "Homework / DPP", badge: "bg-emerald-50 text-emerald-700" },
+};
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function TeacherDashboard({
+  userEmail,
+  accessToken,
+  memberships,
+  activeMembership,
+  onSelectInstitute,
+  onSwitchToOwnerView,
+  onSignOut,
+}: TeacherDashboardProps) {
+  const title = STAFF_TITLES[activeMembership.role] ?? "Staff Workspace";
+
+  const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [selectedBatchId, setSelectedBatchId] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<TeacherTab>("attendance");
+  const [loadingBatches, setLoadingBatches] = useState<boolean>(true);
+  const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Attendance state
+  const [attendanceDate, setAttendanceDate] = useState<string>(todayIso);
+  const [attendanceEntries, setAttendanceEntries] = useState<AttendanceEntryItem[]>([]);
+  const [savingAttendance, setSavingAttendance] = useState<boolean>(false);
+  const [attendanceSavedMessage, setAttendanceSavedMessage] = useState<string | null>(null);
+  const [savedAbsentees, setSavedAbsentees] = useState<AttendanceEntryItem[]>([]);
+
+  // Marks state
+  const [tests, setTests] = useState<TestItem[]>([]);
+  const [showTestForm, setShowTestForm] = useState<boolean>(false);
+  const [testTitle, setTestTitle] = useState<string>("");
+  const [testSubject, setTestSubject] = useState<string>("");
+  const [testDate, setTestDate] = useState<string>(todayIso);
+  const [maxMarks, setMaxMarks] = useState<string>("50");
+  const [marksDraft, setMarksDraft] = useState<Record<string, string>>({});
+  const [remarksDraft, setRemarksDraft] = useState<Record<string, string>>({});
+  const [savingTest, setSavingTest] = useState<boolean>(false);
+
+  // Notices state
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+
+  // Materials state
+  const [materials, setMaterials] = useState<StudyMaterialItem[]>([]);
+  const [matTitle, setMatTitle] = useState<string>("");
+  const [matType, setMatType] = useState<MaterialType>("notes");
+  const [matDesc, setMatDesc] = useState<string>("");
+  const [matUrl, setMatUrl] = useState<string>("");
+  const [uploadingMaterialFile, setUploadingMaterialFile] = useState<boolean>(false);
+  const [uploadedMaterialName, setUploadedMaterialName] = useState<string>("");
+  const [materialNotice, setMaterialNotice] = useState<string | null>(null);
+  const [savingMaterial, setSavingMaterial] = useState<boolean>(false);
+
+  // AI Test & Sample Paper Generator state (Stage 4)
+  const [aiPapers, setAiPapers] = useState<PublishedPaperItem[]>([]);
+  const [aiClassLevel, setAiClassLevel] = useState<string>("Class 12");
+  const [aiSubject, setAiSubject] = useState<string>("Physics");
+  const [aiTopic, setAiTopic] = useState<string>("");
+  const [aiNumQuestions, setAiNumQuestions] = useState<string>("5");
+  const [aiQuestionType, setAiQuestionType] = useState<QuestionTypeChoice>("mixed");
+  const [aiDifficulty, setAiDifficulty] = useState<PaperDifficulty>("medium");
+  const [generatingPaper, setGeneratingPaper] = useState<boolean>(false);
+  const [publishingPaper, setPublishingPaper] = useState<boolean>(false);
+  const [generatedDraft, setGeneratedDraft] = useState<GeneratedPaperItem | null>(null);
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [showDraftAnswerKey, setShowDraftAnswerKey] = useState<boolean>(true);
+  const [aiStatusMsg, setAiStatusMsg] = useState<string | null>(null);
+
+  const session = useMemo(
+    () => ({
+      accessToken,
+      instituteId: activeMembership.institute_id,
+    }),
+    [accessToken, activeMembership.institute_id],
+  );
+
+  // In-memory SWR Cache: key = `${batchId}:${date}`
+  interface BatchCacheItem {
+    attendance: AttendanceEntryItem[];
+    tests: TestItem[];
+    materials: StudyMaterialItem[];
+    aiPapers: PublishedPaperItem[];
+    notices: NoticeItem[];
+    timestamp: number;
+  }
+  const batchCacheRef = useRef<Map<string, BatchCacheItem>>(new Map());
+
+  // Prefetch helper for background batch caching
+  const prefetchBatch = useCallback(
+    async (batchId: string, date: string) => {
+      const key = `${batchId}:${date}`;
+      try {
+        const [attRes, testsRes, matRes, paperRes] = await Promise.all([
+          getBatchAttendance(session, batchId, date),
+          listBatchTests(session, batchId),
+          listBatchMaterials(session, batchId),
+          listBatchAiPapers(session, batchId),
+        ]);
+        batchCacheRef.current.set(key, {
+          attendance: attRes.entries,
+          tests: testsRes,
+          materials: matRes,
+          aiPapers: paperRes,
+          notices: notices,
+          timestamp: Date.now(),
+        });
+      } catch {
+        // Silently ignore prefetch errors
+      }
+    },
+    [session, notices],
+  );
+
+  const loadBatches = useCallback(async () => {
+    setLoadingBatches(true);
+    setError(null);
+    try {
+      const list = await listBatches(session);
+      setBatches(list);
+      const initialBatchId = list[0]?.id ?? "";
+      setSelectedBatchId((current) =>
+        current && list.some((b) => b.id === current) ? current : initialBatchId,
+      );
+      // Immediately prefetch first 3 batches in background for instant tab/batch switching
+      if (list.length > 0) {
+        const today = todayIso();
+        list.slice(0, 3).forEach((b) => {
+          void prefetchBatch(b.id, today);
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load batches. Please try again.");
+    } finally {
+      setLoadingBatches(false);
+    }
+  }, [session, prefetchBatch]);
+
+  useEffect(() => {
+    void loadBatches();
+  }, [loadBatches]);
+
+  const loadBatchData = useCallback(async () => {
+    if (!selectedBatchId) {
+      setAttendanceEntries([]);
+      setTests([]);
+      setMaterials([]);
+      setAiPapers([]);
+      return;
+    }
+
+    const cacheKey = `${selectedBatchId}:${attendanceDate}`;
+    const cached = batchCacheRef.current.get(cacheKey);
+
+    // If cached data is present, render it instantly (0ms spinner)
+    if (cached) {
+      setAttendanceEntries(cached.attendance);
+      setTests(cached.tests);
+      setMaterials(cached.materials);
+      setAiPapers(cached.aiPapers);
+      if (cached.notices.length > 0) {
+        setNotices(cached.notices);
+      }
+    } else {
+      setLoadingWorkspace(true);
+    }
+
+    setError(null);
+    try {
+      const [attRes, testsRes, matRes, paperRes, noticeRes] = await Promise.all([
+        getBatchAttendance(session, selectedBatchId, attendanceDate),
+        listBatchTests(session, selectedBatchId),
+        listBatchMaterials(session, selectedBatchId),
+        listBatchAiPapers(session, selectedBatchId),
+        listNotices(session).catch(() => []),
+      ]);
+      setAttendanceEntries(attRes.entries);
+      setTests(testsRes);
+      setMaterials(matRes);
+      setAiPapers(paperRes);
+      setNotices(noticeRes);
+      setMarksDraft((prev) => {
+        const next: Record<string, string> = {};
+        for (const student of attRes.entries) {
+          next[student.student_id] = prev[student.student_id] ?? "";
+        }
+        return next;
+      });
+
+      // Update SWR cache
+      batchCacheRef.current.set(cacheKey, {
+        attendance: attRes.entries,
+        tests: testsRes,
+        materials: matRes,
+        aiPapers: paperRes,
+        notices: noticeRes,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      if (!cached) {
+        setError(err instanceof Error ? err.message : "Unable to load batch details. Please try again.");
+      }
+    } finally {
+      setLoadingWorkspace(false);
+    }
+  }, [session, selectedBatchId, attendanceDate]);
+
+  useEffect(() => {
+    void loadBatchData();
+  }, [loadBatchData]);
+
+  const selectedBatch = useMemo(
+    () => batches.find((b) => b.id === selectedBatchId) ?? null,
+    [batches, selectedBatchId],
+  );
+
+  useEffect(() => {
+    if (selectedBatch) {
+      setAiSubject(selectedBatch.subject);
+    }
+  }, [selectedBatch]);
+
+  const totalStudentsCount = useMemo(
+    () => batches.reduce((acc, b) => acc + b.student_count, 0),
+    [batches],
+  );
+
+  const presentCount = attendanceEntries.filter((e) => e.status === "present").length;
+  const absentCount = attendanceEntries.filter((e) => e.status === "absent").length;
+  const lateCount = attendanceEntries.filter((e) => e.status === "late").length;
+
+  function handleToggleStatus(studentId: string, nextStatus: AttendanceStatus) {
+    setAttendanceSavedMessage(null);
+    setAttendanceEntries((prev) => {
+      const updated = prev.map((entry) =>
+        entry.student_id === studentId ? { ...entry, status: nextStatus } : entry,
+      );
+      // Optimistically update cache as well
+      const cacheKey = `${selectedBatchId}:${attendanceDate}`;
+      const cached = batchCacheRef.current.get(cacheKey);
+      if (cached) {
+        batchCacheRef.current.set(cacheKey, { ...cached, attendance: updated });
+      }
+      return updated;
+    });
+  }
+
+  function handleMarkAllPresent() {
+    setAttendanceSavedMessage(null);
+    setAttendanceEntries((prev) => {
+      const updated = prev.map((entry) => ({ ...entry, status: "present" as AttendanceStatus }));
+      const cacheKey = `${selectedBatchId}:${attendanceDate}`;
+      const cached = batchCacheRef.current.get(cacheKey);
+      if (cached) {
+        batchCacheRef.current.set(cacheKey, { ...cached, attendance: updated });
+      }
+      return updated;
+    });
+  }
+
+  async function handleSaveAttendance() {
+    if (!selectedBatchId || attendanceEntries.length === 0) {
+      return;
+    }
+    // Optimistic immediate feedback
+    const previousEntries = [...attendanceEntries];
+    const absentees = attendanceEntries.filter((e) => e.status === "absent");
+    setSavedAbsentees(absentees);
+    setAttendanceSavedMessage(
+      absentees.length > 0
+        ? `Attendance saved! ${absentees.length} student(s) absent — you can send WhatsApp alerts below.`
+        : "Attendance saved! All students are marked present.",
+    );
+
+    setSavingAttendance(true);
+    setError(null);
+    try {
+      const saved = await saveBatchAttendance(session, selectedBatchId, {
+        attendance_date: attendanceDate,
+        entries: attendanceEntries.map((e) => ({
+          student_id: e.student_id,
+          status: e.status,
+        })),
+      });
+      setAttendanceEntries(saved.entries);
+      const confirmedAbsentees = saved.entries.filter((e) => e.status === "absent");
+      setSavedAbsentees(confirmedAbsentees);
+      // Update cache with server-confirmed records
+      const cacheKey = `${selectedBatchId}:${attendanceDate}`;
+      const cached = batchCacheRef.current.get(cacheKey);
+      if (cached) {
+        batchCacheRef.current.set(cacheKey, { ...cached, attendance: saved.entries });
+      }
+    } catch (err) {
+      // Rollback on failure
+      setAttendanceEntries(previousEntries);
+      setAttendanceSavedMessage(null);
+      setError(err instanceof Error ? err.message : "Failed to save attendance. Please try again.");
+    } finally {
+      setSavingAttendance(false);
+    }
+  }
+
+  async function handleSaveTestSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedBatchId) {
+      return;
+    }
+    const maxVal = Number(maxMarks);
+    if (!Number.isFinite(maxVal) || maxVal <= 0) {
+      setError("Maximum marks must be greater than 0.");
+      return;
+    }
+
+    const entries = attendanceEntries
+      .filter((s) => (marksDraft[s.student_id] ?? "").trim() !== "")
+      .map((s) => ({
+        student_id: s.student_id,
+        marks_obtained: Number(marksDraft[s.student_id]),
+        remarks: remarksDraft[s.student_id] ?? "",
+      }));
+
+    if (entries.length === 0) {
+      setError("Please enter marks for at least one student.");
+      return;
+    }
+    if (entries.some((e) => !Number.isFinite(e.marks_obtained) || e.marks_obtained < 0 || e.marks_obtained > maxVal)) {
+      setError(`Marks must be between 0 and ${maxVal}.`);
+      return;
+    }
+
+    setSavingTest(true);
+    setError(null);
+    try {
+      await createBatchTest(session, selectedBatchId, {
+        title: testTitle,
+        subject: testSubject.trim() || selectedBatch?.subject || "",
+        test_date: testDate,
+        max_marks: maxVal,
+        entries,
+      });
+      setTestTitle("");
+      setTestSubject("");
+      setMarksDraft({});
+      setRemarksDraft({});
+      setShowTestForm(false);
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save test marks. Please try again.");
+    } finally {
+      setSavingTest(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!materialNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => setMaterialNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [materialNotice]);
+
+  useEffect(() => {
+    if (!aiStatusMsg) {
+      return;
+    }
+    const timer = window.setTimeout(() => setAiStatusMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [aiStatusMsg]);
+
+  async function handleMaterialFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    setUploadingMaterialFile(true);
+    setError(null);
+    setMaterialNotice(null);
+    try {
+      const publicUrl = await uploadCoachingAsset(
+        file,
+        "study-materials",
+        selectedBatchId || activeMembership.institute_id,
+      );
+      setMatUrl(publicUrl);
+      setUploadedMaterialName(file.name);
+      if (!matTitle.trim()) {
+        const cleanBase = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim();
+        if (cleanBase) {
+          setMatTitle(cleanBase);
+        }
+      }
+      setMaterialNotice(`"${file.name}" uploaded successfully! Click Publish to share with students.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to upload file. Please try again.");
+    } finally {
+      setUploadingMaterialFile(false);
+    }
+  }
+
+  async function handleAddMaterialSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedBatchId) {
+      return;
+    }
+    setSavingMaterial(true);
+    setError(null);
+    try {
+      await createBatchMaterial(session, selectedBatchId, {
+        title: matTitle,
+        material_type: matType,
+        description: matDesc,
+        resource_url: matUrl,
+      });
+      setMatTitle("");
+      setMatDesc("");
+      setMatUrl("");
+      setUploadedMaterialName("");
+      setMaterialNotice("Study material published to batch successfully!");
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to publish notes. Please try again.");
+    } finally {
+      setSavingMaterial(false);
+    }
+  }
+
+  async function handleDeleteMaterial(materialId: string) {
+    try {
+      await deleteMaterial(session, materialId);
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete material. Please try again.");
+    }
+  }
+
+  async function handleGenerateAiPaper(event: React.FormEvent) {
+    event.preventDefault();
+    const countVal = Number(aiNumQuestions);
+    if (!Number.isFinite(countVal) || countVal < 1 || countVal > 25) {
+      setError("Number of questions must be between 1 and 25.");
+      return;
+    }
+    setGeneratingPaper(true);
+    setError(null);
+    setAiStatusMsg(null);
+    try {
+      const paper = await generateAiPaper(session, {
+        class_level: aiClassLevel,
+        subject: aiSubject,
+        topic: aiTopic,
+        num_questions: countVal,
+        question_type: aiQuestionType,
+        difficulty: aiDifficulty,
+      });
+      setGeneratedDraft(paper);
+      setEditingQuestionId(null);
+      setShowDraftAnswerKey(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate question paper. Please try again.");
+    } finally {
+      setGeneratingPaper(false);
+    }
+  }
+
+  function handleUpdateDraftQuestion(
+    questionId: string,
+    patch: Partial<GeneratedPaperItem["questions"][number]>,
+  ) {
+    setGeneratedDraft((prev) => {
+      if (!prev) return prev;
+      const updatedQuestions = prev.questions.map((item) => {
+        if (item.id !== questionId) return item;
+        return { ...item, ...patch };
+      });
+      const updatedTotalMarks = updatedQuestions.reduce(
+        (acc, q) => acc + (Number.isFinite(q.marks) && q.marks > 0 ? q.marks : 1),
+        0,
+      );
+      return {
+        ...prev,
+        questions: updatedQuestions,
+        total_marks: updatedTotalMarks,
+      };
+    });
+  }
+
+  async function handlePublishAiPaper() {
+    if (!selectedBatchId || !generatedDraft) {
+      return;
+    }
+    setPublishingPaper(true);
+    setError(null);
+    setAiStatusMsg(null);
+    try {
+      await publishBatchAiPaper(session, selectedBatchId, generatedDraft);
+      setAiStatusMsg(
+        `"${generatedDraft.title}" published to student dashboard for ${selectedBatch?.name ?? "this batch"}!`,
+      );
+      setGeneratedDraft(null);
+      setAiTopic("");
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to publish question paper. Please try again.");
+    } finally {
+      setPublishingPaper(false);
+    }
+  }
+
+  async function handleDeleteAiPaper(paperId: string) {
+    try {
+      await deleteAiPaper(session, paperId);
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete paper. Please try again.");
+    }
+  }
+
+  return (
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
+      <TopBar
+        userEmail={userEmail}
+        memberships={memberships}
+        selectedInstituteId={activeMembership.institute_id}
+        onSelectInstitute={onSelectInstitute}
+        switchViewLabel={onSwitchToOwnerView ? "Back to Owner View" : undefined}
+        onSwitchView={onSwitchToOwnerView}
+        onSignOut={onSignOut}
+      />
+
+      <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
+        <section className="rounded-3xl bg-gradient-to-r from-sky-600 to-indigo-600 p-5 text-white shadow-lg shadow-sky-200/60 sm:p-8">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
+                <BookOpen className="h-3.5 w-3.5" />
+                {title}
+              </span>
+              <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
+                {activeMembership.institute_name}
+              </h1>
+              <p className="mt-1 text-sm text-sky-100">
+                10-second attendance, test marks, study notes, and AI question papers in one place.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("attendance")}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 sm:w-auto"
+            >
+              <ClipboardCheck className="h-4 w-4" />
+              Mark Attendance
+            </button>
+          </div>
+
+          {!onSwitchToOwnerView && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 text-xs text-sky-100 backdrop-blur-xs">
+              <span className="font-semibold text-white">Teacher Workspace:</span>
+              <span>Batch creation, student admissions, fee records, and staff settings are managed by your Institute Owner.</span>
+            </div>
+          )}
+        </section>
+
+        {/* Summary Cards */}
+        <section className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500">Active Batches</span>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                <CalendarDays className="h-4 w-4" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{batches.length} Batches</p>
+            <p className="mt-1 text-xs text-slate-500">Tap any batch below to switch</p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500">Today's Attendance</span>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                <ClipboardCheck className="h-4 w-4" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">
+              {presentCount} Present • {absentCount} Absent
+            </p>
+            <p className="mt-1 truncate text-xs text-slate-500">
+              {selectedBatch ? selectedBatch.name : "Select Batch"}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500">Total Enrollments</span>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                <Users className="h-4 w-4" />
+              </div>
+            </div>
+            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{totalStudentsCount} Students</p>
+            <p className="mt-1 text-xs text-slate-500">Across all assigned batches</p>
+          </div>
+        </section>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900 sm:text-sm"
+          >
+            <span className="min-w-0 flex-1">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="min-h-[36px] font-bold text-rose-700 hover:underline"
+            >
+              Close
+            </button>
+          </div>
+        )}
+
+        {loadingBatches ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            Loading batches...
+          </div>
+        ) : batches.length === 0 ? (
+          <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center sm:p-8">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+              <Clock className="h-5 w-5" />
+            </div>
+            <h2 className="mt-3 text-base font-bold text-[#0F172A]">No batches assigned yet</h2>
+            <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+              Once your institute owner assigns batches and students, you can manage daily attendance,
+              marks aur notes manage kar payenge.
+            </p>
+          </section>
+        ) : (
+          <div className="space-y-4 sm:space-y-5">
+            {/* Batch Selector Pills (Clean horizontal scroll on mobile, wrap on desktop) */}
+            <section className="no-scrollbar flex max-w-full gap-2.5 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
+              {batches.map((batch) => {
+                const isSelected = batch.id === selectedBatchId;
+                return (
+                  <button
+                    key={batch.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBatchId(batch.id);
+                      setAttendanceSavedMessage(null);
+                      setSavedAbsentees([]);
+                    }}
+                    className={`min-h-[52px] shrink-0 rounded-2xl border px-4 py-2.5 text-left transition ${
+                      isSelected
+                        ? "border-sky-600 bg-sky-600 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-[#0F172A] hover:border-sky-300"
+                    }`}
+                  >
+                    <p className="text-sm font-bold whitespace-nowrap">{batch.name}</p>
+                    <p className={`text-xs whitespace-nowrap ${isSelected ? "text-sky-100" : "text-slate-500"}`}>
+                      {batch.subject} • {batch.student_count} Students
+                    </p>
+                  </button>
+                );
+              })}
+            </section>
+
+            {/* Selected Batch Workspace */}
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:border-b md:border-slate-100 md:pb-4">
+                <div
+                  role="tablist"
+                  aria-label="Teacher workspace"
+                  className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200/90 bg-white/95 px-1 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] backdrop-blur md:static md:z-auto md:flex md:flex-wrap md:justify-start md:gap-2 md:border-0 md:bg-transparent md:p-0 md:shadow-none"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "attendance"}
+                    onClick={() => setActiveTab("attendance")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "attendance"
+                        ? "bg-sky-50 text-sky-700 md:bg-sky-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <ClipboardCheck className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Attendance</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "marks"}
+                    onClick={() => setActiveTab("marks")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "marks"
+                        ? "bg-sky-50 text-sky-700 md:bg-sky-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <Award className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Marks ({tests.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "materials"}
+                    onClick={() => setActiveTab("materials")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "materials"
+                        ? "bg-sky-50 text-sky-700 md:bg-sky-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <FileText className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Notes ({materials.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "ai_generator"}
+                    onClick={() => setActiveTab("ai_generator")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "ai_generator"
+                        ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <Sparkles className="h-4 w-4 shrink-0" />
+                    <span className="truncate">AI Paper ({aiPapers.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "notices"}
+                    onClick={() => setActiveTab("notices")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "notices"
+                        ? "bg-amber-50 text-amber-800 md:bg-amber-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <Megaphone className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Notices ({notices.length})</span>
+                  </button>
+                </div>
+
+                {selectedBatch?.schedule_text && (
+                  <span className="text-xs font-medium text-slate-500">
+                    {selectedBatch.schedule_text}
+                  </span>
+                )}
+              </div>
+
+              {loadingWorkspace ? (
+                <div className="py-10 text-center text-sm text-slate-500">
+                  Batch data load ho raha hai...
+                </div>
+              ) : activeTab === "attendance" ? (
+                <div className="mt-4 space-y-4 md:mt-5">
+                  <div className="flex flex-col gap-3 rounded-2xl bg-slate-50 p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                        <span>Date:</span>
+                        <input
+                          type="date"
+                          value={attendanceDate}
+                          onChange={(e) => {
+                            setAttendanceDate(e.target.value);
+                            setAttendanceSavedMessage(null);
+                            setSavedAbsentees([]);
+                          }}
+                          className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-[#0F172A]"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleMarkAllPresent}
+                        className="min-h-[44px] w-full rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 sm:w-auto"
+                      >
+                        Mark All Present
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-800">
+                        {presentCount} Present
+                      </span>
+                      <span className="rounded-full bg-rose-100 px-2.5 py-1 text-rose-800">
+                        {absentCount} Absent
+                      </span>
+                      {lateCount > 0 && (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-800">
+                          {lateCount} Late
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {attendanceEntries.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-slate-500">
+                      No students enrolled in this batch yet.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80">
+                        {attendanceEntries.map((entry) => (
+                          <div
+                            key={entry.student_id}
+                            className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-bold text-[#0F172A]">
+                                  {entry.full_name}
+                                </span>
+                                {entry.roll_number && (
+                                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                                    {entry.roll_number}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 break-words text-xs text-slate-500">
+                                {entry.parent_name
+                                  ? `Parent: ${entry.parent_name} (${entry.parent_phone_e164 || entry.phone_e164})`
+                                  : entry.phone_e164}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-col gap-2 sm:items-end">
+                              <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-center">
+                                {(["present", "absent", "late"] as const).map((statusOption) => {
+                                  const active = entry.status === statusOption;
+                                  const activeStyle =
+                                    statusOption === "present"
+                                      ? "bg-emerald-600 text-white border-emerald-600"
+                                      : statusOption === "absent"
+                                        ? "bg-rose-600 text-white border-rose-600"
+                                        : "bg-amber-500 text-white border-amber-500";
+                                  return (
+                                    <button
+                                      key={statusOption}
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleStatus(entry.student_id, statusOption)
+                                      }
+                                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-bold capitalize transition ${
+                                        active
+                                          ? activeStyle
+                                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                      }`}
+                                    >
+                                      {statusOption}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {entry.status === "absent" && (
+                                <a
+                                  href={buildWhatsAppUrl(
+                                    entry.parent_phone_e164 || entry.phone_e164,
+                                    buildAbsenteeAlertMessage({
+                                      studentName: entry.full_name,
+                                      batchName: selectedBatch?.name ?? "Class",
+                                      date: attendanceDate,
+                                      instituteName: activeMembership.institute_name,
+                                    }),
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  Send Absent WhatsApp Alert
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {attendanceEntries.some((e) => e.status === "absent") && (
+                        <div
+                          aria-label="Notify All Absent Parents"
+                          className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900 sm:text-sm">
+                              Notify All Absent Parents (
+                              {attendanceEntries.filter((e) => e.status === "absent").length})
+                            </p>
+                            <span className="text-[11px] font-medium text-rose-700">
+                              Click below to open WhatsApp with pre-filled alert
+                            </span>
+                          </div>
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            {attendanceEntries
+                              .filter((e) => e.status === "absent")
+                              .map((absentStu) => {
+                                const targetPhone =
+                                  absentStu.parent_phone_e164 || absentStu.phone_e164;
+                                const url = buildWhatsAppUrl(
+                                  targetPhone,
+                                  buildAbsenteeAlertMessage({
+                                    studentName: absentStu.full_name,
+                                    batchName: selectedBatch?.name ?? "Class",
+                                    date: attendanceDate,
+                                    instituteName: activeMembership.institute_name,
+                                  }),
+                                );
+                                return (
+                                  <a
+                                    key={absentStu.student_id}
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 shadow-2xs transition hover:bg-emerald-50"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                                    {absentStu.full_name} ({targetPhone})
+                                  </a>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                        <p className="text-xs text-slate-500">
+                          Tip: All students are marked Present by default — tap any student to mark Absent or Late, then click Save Attendance.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveAttendance()}
+                          disabled={savingAttendance}
+                          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {savingAttendance ? "Saving Attendance..." : "Save Attendance"}
+                        </button>
+                      </div>
+
+                      {attendanceSavedMessage && (
+                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+                          <p className="text-sm font-bold text-emerald-950">
+                            {attendanceSavedMessage}
+                          </p>
+                          {savedAbsentees.length > 0 && (
+                            <div className="mt-3 space-y-2">
+                              {savedAbsentees.map((absentStu) => {
+                                const targetPhone =
+                                  absentStu.parent_phone_e164 || absentStu.phone_e164;
+                                const whatsappUrl = buildWhatsAppUrl(
+                                  targetPhone,
+                                  buildAbsenteeAlertMessage({
+                                    studentName: absentStu.full_name,
+                                    batchName: selectedBatch?.name ?? "Class",
+                                    date: attendanceDate,
+                                    instituteName: activeMembership.institute_name,
+                                  }),
+                                );
+                                return (
+                                  <div
+                                    key={absentStu.student_id}
+                                    className="flex flex-col justify-between gap-2 rounded-xl bg-white px-3.5 py-3 shadow-2xs sm:flex-row sm:items-center"
+                                  >
+                                    <div>
+                                      <p className="text-xs font-bold text-[#0F172A]">
+                                        {absentStu.full_name} (Absent)
+                                      </p>
+                                      <p className="text-[11px] text-slate-500">
+                                        Alert number: {targetPhone}
+                                      </p>
+                                    </div>
+                                    <a
+                                      href={whatsappUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
+                                    >
+                                      <MessageCircle className="h-4 w-4" />
+                                      Send WhatsApp Alert
+                                    </a>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : activeTab === "marks" ? (
+                <div className="mt-4 space-y-5 md:mt-5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="text-base font-bold text-[#0F172A]">Class Test Marks</h2>
+                      <p className="text-xs text-slate-500">
+                        Create a new test and record scores for all enrolled students in one click.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowTestForm((prev) => !prev)}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-sky-700 sm:w-auto"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {showTestForm ? "Hide Form" : "New Test & Marks"}
+                    </button>
+                  </div>
+
+                  {showTestForm && (
+                    <form
+                      onSubmit={(e) => void handleSaveTestSubmit(e)}
+                      className="space-y-4 rounded-2xl border border-sky-200 bg-sky-50/40 p-4"
+                    >
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Test Title
+                          <input
+                            required
+                            minLength={2}
+                            value={testTitle}
+                            onChange={(e) => setTestTitle(e.target.value)}
+                            placeholder="e.g. Unit Test 2 — Optics"
+                            className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Subject
+                          <input
+                            value={testSubject}
+                            onChange={(e) => setTestSubject(e.target.value)}
+                            placeholder={selectedBatch?.subject || "e.g. Physics"}
+                            className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Test Date
+                          <input
+                            type="date"
+                            required
+                            value={testDate}
+                            onChange={(e) => setTestDate(e.target.value)}
+                            className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Max Marks
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            required
+                            value={maxMarks}
+                            onChange={(e) => setMaxMarks(e.target.value)}
+                            className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                          />
+                        </label>
+                      </div>
+
+                      {attendanceEntries.length === 0 ? (
+                        <p className="text-xs text-slate-500">No students enrolled in this batch.</p>
+                      ) : (
+                        <div className="space-y-2.5 md:space-y-0 md:divide-y md:divide-slate-200/70 md:rounded-xl md:border md:border-slate-200 md:bg-white">
+                          {attendanceEntries.map((stu) => (
+                            <div
+                              key={stu.student_id}
+                              className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 md:grid-cols-12 md:rounded-none md:border-0 md:px-3.5 md:py-3"
+                            >
+                              <div className="sm:col-span-5">
+                                <p className="text-xs font-bold text-[#0F172A]">{stu.full_name}</p>
+                                <p className="text-[11px] text-slate-500">{stu.roll_number}</p>
+                              </div>
+                              <div className="sm:col-span-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={Number(maxMarks) || 1000}
+                                  step="0.5"
+                                  placeholder={`Marks / ${maxMarks}`}
+                                  value={marksDraft[stu.student_id] ?? ""}
+                                  onChange={(e) =>
+                                    setMarksDraft((prev) => ({
+                                      ...prev,
+                                      [stu.student_id]: e.target.value,
+                                    }))
+                                  }
+                                  className="min-h-[44px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm sm:min-h-[38px] sm:text-xs"
+                                />
+                              </div>
+                              <div className="sm:col-span-4">
+                                <input
+                                  type="text"
+                                  placeholder="Remark (Optional)"
+                                  value={remarksDraft[stu.student_id] ?? ""}
+                                  onChange={(e) =>
+                                    setRemarksDraft((prev) => ({
+                                      ...prev,
+                                      [stu.student_id]: e.target.value,
+                                    }))
+                                  }
+                                  className="min-h-[44px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm sm:min-h-[38px] sm:text-xs"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={savingTest}
+                        className="min-h-[44px] w-full rounded-xl bg-sky-600 px-5 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                      >
+                        {savingTest ? "Save ho raha hai..." : "Save Test Marks"}
+                      </button>
+                    </form>
+                  )}
+
+                  {tests.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-slate-500">
+                      No test records found for this batch yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {tests.map((test) => (
+                        <article
+                          key={test.id}
+                          className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="break-words text-sm font-bold text-[#0F172A]">
+                                  {test.title}
+                                </h3>
+                                {test.subject && (
+                                  <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-700">
+                                    {test.subject}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500">
+                                Date: {test.test_date} • Max Marks: {test.max_marks}
+                              </p>
+                            </div>
+                            <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-slate-700 shadow-2xs">
+                              {test.marks.length} Graded
+                            </span>
+                          </div>
+                          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {test.marks.map((m) => {
+                              const pct =
+                                test.max_marks > 0
+                                  ? Math.round((m.marks_obtained / test.max_marks) * 100)
+                                  : 0;
+                              return (
+                                <div
+                                  key={m.student_id}
+                                  className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate text-xs font-bold text-[#0F172A]">
+                                      {m.student_name}
+                                    </span>
+                                    <span className="shrink-0 text-xs font-extrabold text-sky-700">
+                                      {m.marks_obtained}/{test.max_marks} ({pct}%)
+                                    </span>
+                                  </div>
+                                  {m.remarks && (
+                                    <p className="mt-0.5 text-[11px] text-slate-500">{m.remarks}</p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : activeTab === "materials" ? (
+                <div className="mt-4 space-y-5 md:mt-5">
+                  <form
+                    onSubmit={(e) => void handleAddMaterialSubmit(e)}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4"
+                  >
+                    <h2 className="text-sm font-bold text-[#0F172A]">
+                      Share Notes, Sample Papers or Assignments
+                    </h2>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+                        Title
+                        <input
+                          required
+                          minLength={2}
+                          value={matTitle}
+                          onChange={(e) => setMatTitle(e.target.value)}
+                          placeholder="e.g. Ray Optics Formula Sheet"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Type
+                        <select
+                          value={matType}
+                          onChange={(e) => setMatType(e.target.value as MaterialType)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                        >
+                          <option value="notes">Class Notes</option>
+                          <option value="sample_paper">Sample Paper</option>
+                          <option value="homework">Homework / DPP</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Short Description
+                      <input
+                        value={matDesc}
+                        onChange={(e) => setMatDesc(e.target.value)}
+                        placeholder="Students ko kya padhna hai..."
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                      />
+                    </label>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="text-xs font-semibold text-slate-700">
+                        <span className="block">Upload PDF / Image (Direct)</span>
+                        <label className="mt-1 flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-sky-300 bg-sky-50/70 px-3 py-2 text-xs font-bold text-sky-700 transition hover:bg-sky-100">
+                          <Upload className="h-4 w-4 shrink-0" />
+                          <span className="truncate">
+                            {uploadingMaterialFile
+                              ? "Upload ho raha hai..."
+                              : uploadedMaterialName
+                                ? uploadedMaterialName
+                                : "Upload PDF / Image (Max 10MB)"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="application/pdf,image/png,image/jpeg,image/webp,image/gif"
+                            disabled={uploadingMaterialFile}
+                            onChange={(e) => void handleMaterialFileChange(e)}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Ya Google Drive / Resource Link (Optional)
+                        <input
+                          type="url"
+                          value={matUrl}
+                          onChange={(e) => setMatUrl(e.target.value)}
+                          placeholder="https://drive.google.com/..."
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                    </div>
+                    {materialNotice && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                        <span>{materialNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setMaterialNotice(null)}
+                          aria-label="Close notice"
+                          className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={savingMaterial || uploadingMaterialFile}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {savingMaterial ? "Publish ho raha hai..." : "Publish Study Material"}
+                    </button>
+                  </form>
+
+                  {materials.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-slate-500">
+                      No study materials or assignments shared yet.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {materials.map((mat) => {
+                        const meta = MATERIAL_LABELS[mat.material_type] ?? MATERIAL_LABELS.notes;
+                        return (
+                          <div
+                            key={mat.id}
+                            className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${meta.badge}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                <h3 className="break-words text-sm font-bold text-[#0F172A]">
+                                  {mat.title}
+                                </h3>
+                              </div>
+                              {mat.description && (
+                                <p className="mt-1 break-words text-xs text-slate-600">
+                                  {mat.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              {mat.resource_url && (
+                                <a
+                                  href={mat.resource_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-700 hover:bg-sky-100 sm:flex-initial"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  Open Link
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMaterial(mat.id)}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50"
+                                aria-label={`Delete ${mat.title}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : activeTab === "notices" ? (
+                <div className="mt-4 md:mt-5">
+                  <NoticeBoardPanel
+                    session={session}
+                    batches={batches}
+                    notices={notices}
+                    onNoticeCreated={(created) => setNotices((prev) => [created, ...prev])}
+                    onNoticeDeleted={(noticeId) =>
+                      setNotices((prev) => prev.filter((item) => item.id !== noticeId))
+                    }
+                    onError={(msg) => setError(msg)}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 space-y-6 md:mt-5">
+                  {/* Generator Form */}
+                  <form
+                    onSubmit={(e) => void handleGenerateAiPaper(e)}
+                    className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 sm:p-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
+                          <Sparkles className="h-4 w-4 shrink-0 text-indigo-600" />
+                          10-Second AI Test & Sample Paper Generator
+                        </h2>
+                        <p className="text-xs text-slate-600">
+                          Enter class, subject, topic, and question types — AI instantly generates your question paper +
+                          Answer Key bana dega.
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-indigo-700 shadow-2xs">
+                        Target Batch: {selectedBatch?.name ?? "Select batch"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Class / Level
+                        <input
+                          required
+                          value={aiClassLevel}
+                          onChange={(e) => setAiClassLevel(e.target.value)}
+                          placeholder="e.g. Class 12"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Subject
+                        <input
+                          required
+                          minLength={2}
+                          value={aiSubject}
+                          onChange={(e) => setAiSubject(e.target.value)}
+                          placeholder="e.g. Physics"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Topic / Chapter
+                        <input
+                          required
+                          minLength={2}
+                          value={aiTopic}
+                          onChange={(e) => setAiTopic(e.target.value)}
+                          placeholder="e.g. Electrostatics & Gauss Law"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Question Type
+                        <select
+                          value={aiQuestionType}
+                          onChange={(e) => setAiQuestionType(e.target.value as QuestionTypeChoice)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                        >
+                          <option value="mcq">MCQ (Objective)</option>
+                          <option value="short_answer">Short Answer (3M)</option>
+                          <option value="long_answer">Long Answer (5M)</option>
+                          <option value="mixed">Mixed (MCQ + Short + Long)</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Number of Questions
+                        <input
+                          type="number"
+                          min={1}
+                          max={25}
+                          required
+                          value={aiNumQuestions}
+                          onChange={(e) => setAiNumQuestions(e.target.value)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Difficulty
+                        <select
+                          value={aiDifficulty}
+                          onChange={(e) => setAiDifficulty(e.target.value as PaperDifficulty)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                        >
+                          <option value="easy">Easy / Foundation</option>
+                          <option value="medium">Medium / Board Level</option>
+                          <option value="exam_level">Exam / Competitive Level</option>
+                        </select>
+                      </label>
+                      <div className="flex items-end">
+                        <button
+                          type="submit"
+                          disabled={generatingPaper}
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
+                        >
+                          <Sparkles className="h-4 w-4" />
+                          {generatingPaper ? "Paper Ban Raha Hai..." : "Generate Question Paper"}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  {aiStatusMsg && (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 sm:text-sm">
+                      {aiStatusMsg}
+                    </div>
+                  )}
+
+                  {/* Generated Draft Preview */}
+                  {generatedDraft && (
+                    <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+                      <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 lg:flex-row lg:items-center">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                              {QUESTION_TYPE_LABELS[generatedDraft.question_type]}
+                            </span>
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                              Total Marks: {generatedDraft.total_marks}
+                            </span>
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                              {generatedDraft.generator_source === "gemini"
+                                ? "Gemini AI"
+                                : "Smart Generator"}
+                            </span>
+                          </div>
+                          <input
+                            aria-label="Paper Title"
+                            value={generatedDraft.title}
+                            onChange={(e) =>
+                              setGeneratedDraft((prev) =>
+                                prev ? { ...prev, title: e.target.value } : prev,
+                              )
+                            }
+                            className="mt-2 min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-1.5 text-base font-extrabold text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              printPracticePaper({
+                                paper: generatedDraft,
+                                instituteName: activeMembership.institute_name,
+                                mode: "paper_only",
+                              })
+                            }
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-[#0F172A] transition hover:bg-slate-50 sm:w-auto"
+                          >
+                            <Printer className="h-4 w-4" />
+                            Question Paper PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              printPracticePaper({
+                                paper: generatedDraft,
+                                instituteName: activeMembership.institute_name,
+                                mode: "answer_key_only",
+                              })
+                            }
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100 sm:w-auto"
+                          >
+                            <FileText className="h-4 w-4" />
+                            Answer Key PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePublishAiPaper()}
+                            disabled={publishingPaper}
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60 sm:w-auto"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            {publishingPaper ? "Publishing..." : "Publish to Students"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-500">
+                          {generatedDraft.questions.length} Questions Preview (Click Edit to modify inline)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowDraftAnswerKey((prev) => !prev)}
+                          className="inline-flex min-h-[36px] items-center gap-1 text-xs font-bold text-indigo-700 hover:underline"
+                        >
+                          {showDraftAnswerKey ? (
+                            <>
+                              <EyeOff className="h-3.5 w-3.5" /> Hide Answer Key
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3.5 w-3.5" /> Show Answer Key
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="space-y-3">
+                        {generatedDraft.questions.map((q, idx) => {
+                          const isEditing = editingQuestionId === q.id;
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="break-words text-sm font-bold text-[#0F172A]">
+                                  Q{idx + 1}. {q.prompt}
+                                </p>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                                    {q.marks}M
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingQuestionId(isEditing ? null : q.id)
+                                    }
+                                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    {isEditing ? "Done" : "Edit"}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isEditing ? (
+                                <div className="mt-3 space-y-2.5 rounded-xl border border-indigo-200 bg-white p-3">
+                                  <div>
+                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                      Question Text (Q{idx + 1})
+                                    </label>
+                                    <textarea
+                                      rows={2}
+                                      value={q.prompt}
+                                      onChange={(e) =>
+                                        handleUpdateDraftQuestion(q.id, {
+                                          prompt: e.target.value,
+                                        })
+                                      }
+                                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                    />
+                                  </div>
+
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <div>
+                                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                        Marks
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={20}
+                                        value={q.marks}
+                                        onChange={(e) =>
+                                          handleUpdateDraftQuestion(q.id, {
+                                            marks: Math.max(1, Number(e.target.value) || 1),
+                                          })
+                                        }
+                                        className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                      />
+                                    </div>
+                                    {q.question_type === "mcq" && (
+                                      <div>
+                                        <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                          Correct Option
+                                        </label>
+                                        <select
+                                          value={q.correct_option_index ?? 0}
+                                          onChange={(e) => {
+                                            const nextIdx = Number(e.target.value);
+                                            const optText = q.options[nextIdx] ?? "";
+                                            handleUpdateDraftQuestion(q.id, {
+                                              correct_option_index: nextIdx,
+                                              answer_key: `(${String.fromCharCode(65 + nextIdx)}) ${optText}`,
+                                            });
+                                          }}
+                                          className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                        >
+                                          {q.options.map((_, oIdx) => (
+                                            <option key={oIdx} value={oIdx}>
+                                              Option {String.fromCharCode(65 + oIdx)}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {q.question_type === "mcq" && q.options.length > 0 && (
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                      {q.options.map((opt, oIdx) => (
+                                        <div key={oIdx}>
+                                          <label className="text-[11px] font-bold text-slate-500">
+                                            Option ({String.fromCharCode(65 + oIdx)})
+                                          </label>
+                                          <input
+                                            type="text"
+                                            value={opt}
+                                            onChange={(e) => {
+                                              const nextOpts = q.options.map((oldOpt, idx2) =>
+                                                idx2 === oIdx ? e.target.value : oldOpt,
+                                              );
+                                              const nextAnswerKey =
+                                                q.correct_option_index === oIdx
+                                                  ? `(${String.fromCharCode(65 + oIdx)}) ${e.target.value}`
+                                                  : q.answer_key;
+                                              handleUpdateDraftQuestion(q.id, {
+                                                options: nextOpts,
+                                                answer_key: nextAnswerKey,
+                                              });
+                                            }}
+                                            className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                          />
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div>
+                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                      Answer Key
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={q.answer_key}
+                                      onChange={(e) =>
+                                        handleUpdateDraftQuestion(q.id, {
+                                          answer_key: e.target.value,
+                                        })
+                                      }
+                                      className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                      Step-by-Step Solution / Explanation
+                                    </label>
+                                    <textarea
+                                      rows={2}
+                                      value={q.explanation}
+                                      onChange={(e) =>
+                                        handleUpdateDraftQuestion(q.id, {
+                                          explanation: e.target.value,
+                                        })
+                                      }
+                                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {q.question_type === "mcq" && q.options.length > 0 && (
+                                    <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                      {q.options.map((opt, oIdx) => {
+                                        const isCorrect =
+                                          showDraftAnswerKey && q.correct_option_index === oIdx;
+                                        return (
+                                          <div
+                                            key={oIdx}
+                                            className={`rounded-lg border px-3 py-2 text-xs ${
+                                              isCorrect
+                                                ? "border-emerald-300 bg-emerald-50 font-bold text-emerald-900"
+                                                : "border-slate-200 bg-white text-slate-700"
+                                            }`}
+                                          >
+                                            ({String.fromCharCode(65 + oIdx)}) {opt}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  {showDraftAnswerKey && (
+                                    <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+                                      <p>
+                                        <strong>Answer Key:</strong> {q.answer_key}
+                                      </p>
+                                      {q.explanation && (
+                                        <p className="mt-0.5 text-emerald-800">{q.explanation}</p>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Published Papers List */}
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F172A]">
+                      Published Practice Papers ({aiPapers.length})
+                    </h3>
+                    {aiPapers.length === 0 ? (
+                      <p className="mt-3 text-xs text-slate-500">
+                        No AI practice papers published for this batch yet.
+                      </p>
+                    ) : (
+                      <div className="mt-3 divide-y divide-slate-100 rounded-2xl border border-slate-200/80">
+                        {aiPapers.map((paper) => (
+                          <div
+                            key={paper.id}
+                            className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                  {QUESTION_TYPE_LABELS[paper.question_type]}
+                                </span>
+                                <span className="text-xs font-semibold text-slate-500">
+                                  {paper.class_level} • {paper.questions.length} Qs •{" "}
+                                  {paper.total_marks} Marks
+                                </span>
+                              </div>
+                              <p className="mt-1 break-words text-sm font-bold text-[#0F172A]">
+                                {paper.title}
+                              </p>
+                              <p className="text-xs text-slate-500">Topic: {paper.topic}</p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  printPracticePaper({
+                                    paper,
+                                    instituteName: activeMembership.institute_name,
+                                    mode: "paper_only",
+                                  })
+                                }
+                                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:flex-initial"
+                              >
+                                <Printer className="h-3.5 w-3.5" />
+                                Question Paper PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  printPracticePaper({
+                                    paper,
+                                    instituteName: activeMembership.institute_name,
+                                    mode: "answer_key_only",
+                                  })
+                                }
+                                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 sm:flex-initial"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                Answer Key PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteAiPaper(paper.id)}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50"
+                                aria-label={`Delete ${paper.title}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

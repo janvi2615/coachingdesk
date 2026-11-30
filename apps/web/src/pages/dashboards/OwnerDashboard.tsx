@@ -1,0 +1,3710 @@
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import {
+  AlertTriangle,
+  Award,
+  BookOpen,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  ImagePlus,
+  IndianRupee,
+  KeyRound,
+  Loader2,
+  Megaphone,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  QrCode,
+  Receipt,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  Wallet,
+  X,
+  Zap,
+} from "lucide-react";
+
+import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
+import { TestsMarksPanel } from "../../components/TestsMarksPanel";
+import { TopBar } from "../../components/TopBar";
+import { getPublicEnv } from "../../lib/env";
+import { printFeeReceipt } from "../../lib/printReceipt";
+import { uploadCoachingAsset } from "../../lib/storage";
+import {
+  assignBatchTeacher,
+  createBatch,
+  createBulkBatchFees,
+  createFee,
+  createStaff,
+  createStudent,
+  deleteBatch,
+  deleteFee,
+  deleteStaff,
+  deleteStudent,
+  enrollStudentInBatch,
+  generateMonthlyFees,
+  getBatchAttendance,
+  listBatches,
+  listBatchTests,
+  listFees,
+  listNotices,
+  listStaff,
+  listStudents,
+  saveFeeSettings,
+  updateBatch,
+  updateFeeStatus,
+  updateStaff,
+  updateStudent,
+} from "../../lib/operationsClient";
+import {
+  buildAbsenteeAlertMessage,
+  buildFeePaymentUrl,
+  buildFeeReceiptMessage,
+  buildFeeReminderMessage,
+  buildStudentInviteMessage,
+  buildTeacherInviteMessage,
+  buildTeacherInviteUrl,
+  buildWhatsAppUrl,
+} from "../../lib/whatsapp";
+import type {
+  AttendanceEntryItem,
+  BatchItem,
+  FeesSummary,
+  FeeStatus,
+  InstituteMembership,
+  NoticeItem,
+  PaymentMode,
+  StaffMemberItem,
+  StudentFeeItem,
+  StudentItem,
+  TestItem,
+} from "../../types/api";
+
+interface OwnerDashboardProps {
+  userEmail: string | null;
+  accessToken: string | null;
+  memberships: InstituteMembership[];
+  activeMembership: InstituteMembership;
+  onSelectInstitute: (instituteId: string) => void;
+  onSwitchToTeacherView?: () => void;
+  onSignOut: () => void;
+}
+
+type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff";
+type ActiveModal = "batch" | "student" | "teacher" | null;
+type FeeFilter = "all" | FeeStatus;
+type BatchDetailTab = "students" | "attendance" | "marks";
+
+interface DeleteConfirmTarget {
+  kind: "batch" | "student" | "staff" | "fee";
+  id: string;
+  name: string;
+}
+
+interface WhatsAppShareBanner {
+  title: string;
+  subtitle: string;
+  url: string;
+  inviteLink?: string;
+}
+
+function formatProperName(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => (word.length > 1 ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word.toUpperCase()))
+    .join(" ");
+}
+
+function lastTenDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : "";
+}
+
+function generateTempTeacherPassword(): string {
+  const digits = Math.floor(1000 + Math.random() * 9000);
+  return `Teach@${digits}`;
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  faculty: "Teacher",
+  counselor: "Counselor",
+  front_desk: "Front Desk",
+};
+
+export function OwnerDashboard({
+  userEmail,
+  accessToken,
+  memberships,
+  activeMembership,
+  onSelectInstitute,
+  onSwitchToTeacherView,
+  onSignOut,
+}: OwnerDashboardProps) {
+  const [activeTab, setActiveTab] = useState<OwnerTab>("batches");
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+
+  const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [students, setStudents] = useState<StudentItem[]>([]);
+  const [staff, setStaff] = useState<StaffMemberItem[]>([]);
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [shareBanner, setShareBanner] = useState<WhatsAppShareBanner | null>(null);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget | null>(null);
+  const [deletingItem, setDeletingItem] = useState<boolean>(false);
+
+  // Batch form state (create & edit)
+  const [editingBatch, setEditingBatch] = useState<BatchItem | null>(null);
+  const [batchName, setBatchName] = useState("");
+  const [batchSubject, setBatchSubject] = useState("");
+  const [batchSchedule, setBatchSchedule] = useState("");
+  const [batchMonthlyFee, setBatchMonthlyFee] = useState("");
+  const [batchTeacherKey, setBatchTeacherKey] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Batch Detail modal state (Students / Attendance / Marks)
+  const [detailBatch, setDetailBatch] = useState<BatchItem | null>(null);
+  const [detailTab, setDetailTab] = useState<BatchDetailTab>("students");
+  const [detailDate, setDetailDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [detailAttendance, setDetailAttendance] = useState<AttendanceEntryItem[]>([]);
+  const [detailTests, setDetailTests] = useState<TestItem[]>([]);
+  const [loadingBatchDetail, setLoadingBatchDetail] = useState<boolean>(false);
+
+  // Student form state (create & edit) & Student Details modal state
+  const [detailStudent, setDetailStudent] = useState<StudentItem | null>(null);
+  const [copiedCredStudentId, setCopiedCredStudentId] = useState<string | null>(null);
+  const [editingStudent, setEditingStudent] = useState<StudentItem | null>(null);
+  const [stuName, setStuName] = useState("");
+  const [stuPhone, setStuPhone] = useState("");
+  const [stuRoll, setStuRoll] = useState("");
+  const [stuCourse, setStuCourse] = useState("");
+  const [stuParentName, setStuParentName] = useState("");
+  const [stuParentPhone, setStuParentPhone] = useState("");
+  const [stuBatchId, setStuBatchId] = useState("");
+  const [stuEditBatchIds, setStuEditBatchIds] = useState<string[]>([]);
+
+  // Teacher / Staff form state (invite & edit)
+  const [editingStaff, setEditingStaff] = useState<StaffMemberItem | null>(null);
+  const [teachName, setTeachName] = useState("");
+  const [teachEmail, setTeachEmail] = useState("");
+  const [teachPhone, setTeachPhone] = useState("");
+  const [teachTempPassword, setTeachTempPassword] = useState(() => generateTempTeacherPassword());
+  const [showTeachPassword, setShowTeachPassword] = useState(false);
+  const [teachRole, setTeachRole] = useState<"faculty" | "admin" | "front_desk">("faculty");
+  const [teachBatchIds, setTeachBatchIds] = useState<string[]>([]);
+
+  // Enroll existing student state per batch card
+  const [enrollTargetByBatch, setEnrollTargetByBatch] = useState<Record<string, string>>({});
+
+  // Fees & Receipts state (Stage 4)
+  const [fees, setFees] = useState<StudentFeeItem[]>([]);
+  const [feeSummary, setFeeSummary] = useState<FeesSummary>({
+    total_collected: 0,
+    total_pending: 0,
+    paid_count: 0,
+    pending_count: 0,
+    verification_pending_count: 0,
+  });
+  const [upiId, setUpiId] = useState("");
+  const [savedUpiId, setSavedUpiId] = useState("");
+  const [upiPayeeName, setUpiPayeeName] = useState(activeMembership.institute_name);
+  const [upiQrImageUrl, setUpiQrImageUrl] = useState("");
+  const [uploadingQr, setUploadingQr] = useState(false);
+  const [defaultMonthlyFee, setDefaultMonthlyFee] = useState("");
+  const [instituteAddress, setInstituteAddress] = useState("");
+  const [autoGenerateMonthlyFees, setAutoGenerateMonthlyFees] = useState(false);
+  const [feeDueDay, setFeeDueDay] = useState("10");
+  const [generatingMonthlyFees, setGeneratingMonthlyFees] = useState(false);
+  const [savingUpi, setSavingUpi] = useState(false);
+  const [upiSavedMsg, setUpiSavedMsg] = useState<string | null>(null);
+  const [feeFilter, setFeeFilter] = useState<FeeFilter>("all");
+  const [feeSearch, setFeeSearch] = useState("");
+  const [feeModeByRow, setFeeModeByRow] = useState<Record<string, PaymentMode>>({});
+
+  // Add single / bulk fee form state (kept separate & clear)
+  const [feeFormMode, setFeeFormMode] = useState<"none" | "single" | "bulk">("none");
+  const [feeStudentFilterBatchId, setFeeStudentFilterBatchId] = useState("");
+  const [feeStudentSearch, setFeeStudentSearch] = useState("");
+  const [feeStudentId, setFeeStudentId] = useState("");
+  const [feeBatchId, setFeeBatchId] = useState("");
+  const [feeLabel, setFeeLabel] = useState("");
+  const [feeAmount, setFeeAmount] = useState("");
+  const [feeDueDate, setFeeDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [feeEntryStatus, setFeeEntryStatus] = useState<"pending" | "paid">("pending");
+  const [feeEntryPaymentMode, setFeeEntryPaymentMode] = useState<PaymentMode>("cash");
+  const [feeNotes, setFeeNotes] = useState("");
+  const [feeFormError, setFeeFormError] = useState<string | null>(null);
+  const [savingFee, setSavingFee] = useState(false);
+
+  const session = useMemo(
+    () => ({
+      accessToken,
+      instituteId: activeMembership.institute_id,
+    }),
+    [accessToken, activeMembership.institute_id],
+  );
+
+  const loadAll = useCallback(async () => {
+    // Only show full-screen spinner on first initialization; silent revalidate if data already present
+    if (batches.length === 0) {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const [batchRows, studentRows, staffRows, feeRes, noticeRows] = await Promise.all([
+        listBatches(session),
+        listStudents(session),
+        listStaff(session),
+        listFees(session),
+        listNotices(session).catch(() => []),
+      ]);
+      setBatches(batchRows);
+      setStudents(studentRows);
+      setStaff(staffRows);
+      setNotices(noticeRows);
+      setFees(feeRes.fees ?? []);
+      setFeeSummary(
+        feeRes.summary ?? {
+          total_collected: 0,
+          total_pending: 0,
+          paid_count: 0,
+          pending_count: 0,
+          verification_pending_count: 0,
+        },
+      );
+      const settingsObj = feeRes.settings;
+      const loadedUpi = settingsObj?.upi_id ?? "";
+      setUpiId(loadedUpi);
+      setSavedUpiId(loadedUpi);
+      setUpiPayeeName(settingsObj?.upi_payee_name || activeMembership.institute_name);
+      setUpiQrImageUrl(settingsObj?.upi_qr_image_url ?? "");
+      const defaultFee = settingsObj?.default_monthly_fee ?? 0;
+      setDefaultMonthlyFee(defaultFee > 0 ? String(defaultFee) : "");
+      setInstituteAddress(settingsObj?.institute_address ?? "");
+      setAutoGenerateMonthlyFees(Boolean(settingsObj?.auto_generate_monthly_fees));
+      setFeeDueDay(String(settingsObj?.fee_due_day ?? 10));
+      setFeeAmount((current) => (!current && defaultFee > 0 ? String(defaultFee) : current));
+      setStuBatchId((current) => current || batchRows[0]?.id || "");
+      setFeeBatchId((current) =>
+        current && batchRows.some((b) => b.id === current) ? current : (batchRows[0]?.id ?? ""),
+      );
+      setFeeStudentId((current) =>
+        current && studentRows.some((s) => s.id === current) ? current : (studentRows[0]?.id ?? ""),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load coaching data. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, [session, activeMembership.institute_name, batches.length]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (!shareBanner) {
+      return;
+    }
+    const timer = window.setTimeout(() => setShareBanner(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [shareBanner]);
+
+  useEffect(() => {
+    if (!actionBanner) {
+      return;
+    }
+    const timer = window.setTimeout(() => setActionBanner(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [actionBanner]);
+
+  useEffect(() => {
+    if (!upiSavedMsg) {
+      return;
+    }
+    const timer = window.setTimeout(() => setUpiSavedMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [upiSavedMsg]);
+
+  const teachersOnly = useMemo(
+    () => staff.filter((m) => m.role === "faculty" || m.role === "owner" || m.role === "admin"),
+    [staff],
+  );
+
+  const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
+  const studentMap = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
+
+  const uniqueStudents = useMemo(
+    () => Array.from(new Map(students.map((s) => [s.id, s])).values()),
+    [students],
+  );
+
+  const selectableFeeStudents = useMemo(() => {
+    const q = feeStudentSearch.trim().toLowerCase();
+    return uniqueStudents.filter((s) => {
+      if (feeStudentFilterBatchId && !s.batch_ids.includes(feeStudentFilterBatchId)) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      const batchNames = s.batch_ids
+        .map((bId) => batchMap.get(bId)?.name ?? "")
+        .join(" ")
+        .toLowerCase();
+      return (
+        s.full_name.toLowerCase().includes(q) ||
+        s.roll_number.toLowerCase().includes(q) ||
+        s.phone_e164.toLowerCase().includes(q) ||
+        batchNames.includes(q)
+      );
+    });
+  }, [uniqueStudents, feeStudentFilterBatchId, feeStudentSearch, batchMap]);
+
+  useEffect(() => {
+    if (selectableFeeStudents.length === 0) {
+      setFeeStudentId("");
+      return;
+    }
+    if (!selectableFeeStudents.some((s) => s.id === feeStudentId)) {
+      setFeeStudentId(selectableFeeStudents[0].id);
+    }
+  }, [selectableFeeStudents, feeStudentId]);
+
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      return uniqueStudents;
+    }
+    return uniqueStudents.filter(
+      (s) =>
+        s.full_name.toLowerCase().includes(q) ||
+        s.phone_e164.toLowerCase().includes(q) ||
+        s.roll_number.toLowerCase().includes(q),
+    );
+  }, [uniqueStudents, searchQuery]);
+
+  const computedFeeSummary = useMemo(() => {
+    let totalCollected = 0;
+    let totalPending = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    let verificationPendingCount = 0;
+    for (const f of fees) {
+      if (f.status === "paid") {
+        totalCollected += f.amount;
+        paidCount += 1;
+      } else {
+        totalPending += f.amount;
+        if (f.status === "verification_pending") {
+          verificationPendingCount += 1;
+        } else {
+          pendingCount += 1;
+        }
+      }
+    }
+    if (fees.length === 0) {
+      return feeSummary;
+    }
+    return {
+      total_collected: Math.round(totalCollected * 100) / 100,
+      total_pending: Math.round(totalPending * 100) / 100,
+      paid_count: paidCount,
+      pending_count: pendingCount,
+      verification_pending_count: verificationPendingCount,
+    };
+  }, [fees, feeSummary]);
+
+  const filteredFees = useMemo(() => {
+    const q = feeSearch.trim().toLowerCase();
+    return fees.filter((f) => {
+      if (feeFilter !== "all" && f.status !== feeFilter) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      const fallbackBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
+        .map((id) => batchMap.get(id)?.name ?? "")
+        .filter(Boolean);
+      const batchText = [...(f.batch_names ?? []), ...fallbackBatches].join(" ").toLowerCase();
+      return (
+        f.student_name.toLowerCase().includes(q) ||
+        f.roll_number.toLowerCase().includes(q) ||
+        f.fee_label.toLowerCase().includes(q) ||
+        f.receipt_number.toLowerCase().includes(q) ||
+        f.utr_number.toLowerCase().includes(q) ||
+        batchText.includes(q)
+      );
+    });
+  }, [fees, feeFilter, feeSearch, studentMap, batchMap]);
+
+  const appUrl =
+    getPublicEnv().publicAppUrl ||
+    (typeof window !== "undefined" ? window.location.origin : "https://coachingdesk.in");
+  const teacherShareOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : appUrl;
+
+  const matchingPhonesWarning = useMemo(() => {
+    const s10 = lastTenDigits(stuPhone);
+    const p10 = lastTenDigits(stuParentPhone);
+    return Boolean(s10 && p10 && s10 === p10);
+  }, [stuPhone, stuParentPhone]);
+
+  const loadBatchDetailData = useCallback(
+    async (batchId: string, dateStr: string) => {
+      setLoadingBatchDetail(true);
+      try {
+        const [attRes, testRows] = await Promise.all([
+          getBatchAttendance(session, batchId, dateStr),
+          listBatchTests(session, batchId),
+        ]);
+        setDetailAttendance(attRes.entries ?? []);
+        setDetailTests(testRows ?? []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to load batch details. Please try again.");
+      } finally {
+        setLoadingBatchDetail(false);
+      }
+    },
+    [session],
+  );
+
+  function openBatchDetail(batch: BatchItem) {
+    const today = new Date().toISOString().slice(0, 10);
+    setDetailBatch(batch);
+    setDetailTab("students");
+    setDetailDate(today);
+    setDetailAttendance([]);
+    setDetailTests([]);
+    void loadBatchDetailData(batch.id, today);
+  }
+
+  function openCreateBatchModal() {
+    setError(null);
+    setEditingBatch(null);
+    setBatchName("");
+    setBatchSubject("");
+    setBatchSchedule("");
+    setBatchMonthlyFee("");
+    setBatchTeacherKey("");
+    setActiveModal("batch");
+  }
+
+  function openEditBatchModal(batch: BatchItem) {
+    setError(null);
+    setEditingBatch(batch);
+    setBatchName(batch.name);
+    setBatchSubject(batch.subject);
+    setBatchSchedule(batch.schedule_text);
+    setBatchMonthlyFee(batch.monthly_fee !== undefined && batch.monthly_fee !== null ? String(batch.monthly_fee) : "");
+    const matchedTeacher = teachersOnly.find(
+      (t) =>
+        (batch.teacher_user_id && t.user_id === batch.teacher_user_id) ||
+        (batch.teacher_name && t.full_name === batch.teacher_name),
+    );
+    setBatchTeacherKey(matchedTeacher?.id ?? "");
+    setActiveModal("batch");
+  }
+
+  function openStudentModal(preselectedBatchId?: string) {
+    setError(null);
+    setEditingStudent(null);
+    setStuName("");
+    setStuPhone("");
+    setStuRoll("");
+    setStuCourse("");
+    setStuParentName("");
+    setStuParentPhone("");
+    setStuBatchId(preselectedBatchId ?? batches[0]?.id ?? "");
+    setStuEditBatchIds([]);
+    setActiveModal("student");
+  }
+
+  function openEditStudentModal(student: StudentItem) {
+    setError(null);
+    setDetailStudent(null);
+    setEditingStudent(student);
+    setStuName(student.full_name);
+    setStuPhone(student.phone_e164.replace(/^\+91/, ""));
+    setStuRoll(student.roll_number);
+    setStuCourse(student.course ?? "");
+    setStuParentName(student.parent_name);
+    setStuParentPhone(student.parent_phone_e164.replace(/^\+91/, ""));
+    setStuEditBatchIds(student.batch_ids);
+    setActiveModal("student");
+  }
+
+  async function handleCopyStudentCredentials(student: StudentItem) {
+    const cleanPhone = student.phone_e164.replace(/^\+91/, "");
+    const quickUrl = `${appUrl}/?role=student&phone=${encodeURIComponent(cleanPhone)}&pin=${encodeURIComponent(student.login_pin)}`;
+    const text = [
+      `${activeMembership.institute_name} — Student Portal Login`,
+      `Name: ${student.full_name}`,
+      student.roll_number ? `Roll No: ${student.roll_number}` : "",
+      `Mobile: ${student.phone_e164}`,
+      `4-Digit PIN: ${student.login_pin || "N/A"}`,
+      `Login Link: ${quickUrl}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopiedCredStudentId(student.id);
+      setActionBanner(`${student.full_name} ke login credentials copy ho gaye!`);
+      setTimeout(() => setCopiedCredStudentId((curr) => (curr === student.id ? null : curr)), 2500);
+    } catch {
+      setActionBanner(`Mobile: ${student.phone_e164} | PIN: ${student.login_pin}`);
+    }
+  }
+
+  function openInviteTeacherModal() {
+    setError(null);
+    setEditingStaff(null);
+    setTeachName("");
+    setTeachEmail("");
+    setTeachPhone("");
+    setTeachTempPassword(generateTempTeacherPassword());
+    setShowTeachPassword(false);
+    setTeachRole("faculty");
+    setTeachBatchIds([]);
+    setActiveModal("teacher");
+  }
+
+  function openEditStaffModal(member: StaffMemberItem) {
+    setError(null);
+    setEditingStaff(member);
+    setTeachName(member.full_name);
+    setTeachEmail(member.email);
+    setTeachPhone(member.phone_e164.replace(/^\+91/, ""));
+    setTeachRole(
+      member.role === "admin" || member.role === "front_desk" ? member.role : "faculty",
+    );
+    setTeachBatchIds(member.assigned_batch_ids ?? []);
+    setActiveModal("teacher");
+  }
+
+  async function handleSaveBatchSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      const chosenTeacher = teachersOnly.find((t) => t.id === batchTeacherKey);
+      const parsedFee = batchMonthlyFee.trim() === "" ? null : Number(batchMonthlyFee);
+      if (editingBatch) {
+        await updateBatch(session, editingBatch.id, {
+          name: batchName,
+          subject: batchSubject,
+          schedule_text: batchSchedule,
+          monthly_fee: parsedFee,
+          teacher_user_id: chosenTeacher?.user_id ?? null,
+          teacher_name: chosenTeacher?.full_name ?? "",
+        });
+        setActionBanner(`Batch "${batchName.trim()}" updated successfully.`);
+      } else {
+        await createBatch(session, {
+          name: batchName,
+          subject: batchSubject,
+          schedule_text: batchSchedule,
+          monthly_fee: parsedFee,
+          teacher_user_id: chosenTeacher?.user_id ?? null,
+          teacher_name: chosenTeacher?.full_name ?? "",
+        });
+        setActionBanner(`New batch "${batchName.trim()}" created successfully.`);
+      }
+      setEditingBatch(null);
+      setBatchName("");
+      setBatchSubject("");
+      setBatchSchedule("");
+      setBatchMonthlyFee("");
+      setBatchTeacherKey("");
+      setActiveModal(null);
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : editingBatch
+            ? "Failed to update batch. Please try again."
+            : "Failed to create batch. Please try again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSaveStudentSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    const formattedName = formatProperName(stuName);
+    const formattedParentName = formatProperName(stuParentName);
+    try {
+      if (editingStudent) {
+        await updateStudent(session, editingStudent.id, {
+          full_name: formattedName,
+          phone: stuPhone,
+          parent_name: formattedParentName,
+          parent_phone: stuParentPhone,
+          roll_number: stuRoll,
+          course: stuCourse,
+          batch_ids: stuEditBatchIds,
+        });
+        setActionBanner(`${formattedName} ke details update ho gaye.`);
+      } else {
+        const created = await createStudent(session, {
+          full_name: formattedName,
+          phone: stuPhone,
+          parent_name: formattedParentName,
+          parent_phone: stuParentPhone,
+          roll_number: stuRoll,
+          course: stuCourse,
+          batch_id: stuBatchId || null,
+        });
+        const msg = buildStudentInviteMessage({
+          studentName: created.full_name,
+          phoneE164: created.phone_e164,
+          loginPin: created.login_pin,
+          instituteName: activeMembership.institute_name,
+          appUrl,
+        });
+        setShareBanner({
+          title: `${created.full_name} add ho gaye! (PIN: ${created.login_pin})`,
+          subtitle:
+            "Share 1-click login link, mobile number, and 4-digit PIN with the student via WhatsApp.",
+          url: buildWhatsAppUrl(created.parent_phone_e164 || created.phone_e164, msg),
+        });
+      }
+      setEditingStudent(null);
+      setStuName("");
+      setStuPhone("");
+      setStuRoll("");
+      setStuCourse("");
+      setStuParentName("");
+      setStuParentPhone("");
+      setStuEditBatchIds([]);
+      setActiveModal(null);
+      setActiveTab("students");
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : editingStudent
+            ? "Failed to update student. Please try again."
+            : "Failed to add student. Please try again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSaveTeacherSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    const formattedName = formatProperName(teachName);
+    try {
+      if (editingStaff) {
+        await updateStaff(session, editingStaff.id, {
+          full_name: formattedName,
+          phone: editingStaff.status === "pending" ? teachPhone : undefined,
+          role: editingStaff.role === "owner" ? undefined : teachRole,
+          assigned_batch_ids: teachBatchIds,
+        });
+        setActionBanner(`${formattedName} ke details update ho gaye.`);
+      } else {
+        const created = await createStaff(session, {
+          full_name: formattedName,
+          email: teachEmail,
+          phone: teachPhone,
+          temporary_password: teachTempPassword.trim(),
+          role: teachRole,
+          assigned_batch_ids: teachBatchIds,
+        });
+        const inviteUrl = buildTeacherInviteUrl({
+          appUrl: teacherShareOrigin,
+          email: created.email,
+          instituteId: activeMembership.institute_id,
+        });
+        const msg = buildTeacherInviteMessage({
+          teacherName: created.full_name,
+          email: created.email,
+          instituteName: activeMembership.institute_name,
+          instituteId: activeMembership.institute_id,
+          appUrl: teacherShareOrigin,
+          phoneE164: created.phone_e164,
+          loginPin: created.login_pin,
+          temporaryPassword: teachTempPassword.trim(),
+          authReady: created.auth_ready,
+        });
+        setShareBanner({
+          title: created.auth_ready
+            ? `${created.full_name} 's Teacher account activated successfully!`
+            : `${created.full_name} add ho gaye!${created.login_pin ? ` (PIN: ${created.login_pin})` : ""}`,
+          subtitle: created.auth_ready
+            ? "Share email and temporary password via WhatsApp for direct login."
+            : created.phone_e164 && created.login_pin
+              ? "Share Teacher Mobile number + 4-digit PIN or sign-up link via WhatsApp."
+              : "Share or copy direct teacher signup link via WhatsApp.",
+          url: buildWhatsAppUrl(created.phone_e164, msg),
+          inviteLink: created.auth_ready ? `${teacherShareOrigin}/` : inviteUrl,
+        });
+      }
+      setEditingStaff(null);
+      setTeachName("");
+      setTeachEmail("");
+      setTeachPhone("");
+      setTeachBatchIds([]);
+      setActiveModal(null);
+      setActiveTab("staff");
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : editingStaff
+            ? "Failed to update staff member. Please try again."
+            : "Failed to add teacher. Please try again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) {
+      return;
+    }
+    setDeletingItem(true);
+    setError(null);
+    try {
+      if (deleteTarget.kind === "batch") {
+        await deleteBatch(session, deleteTarget.id);
+        if (detailBatch?.id === deleteTarget.id) {
+          setDetailBatch(null);
+        }
+        setActionBanner(`Batch "${deleteTarget.name}" removed successfully.`);
+      } else if (deleteTarget.kind === "student") {
+        await deleteStudent(session, deleteTarget.id);
+        setActionBanner(`Student "${deleteTarget.name}" removed successfully.`);
+      } else if (deleteTarget.kind === "fee") {
+        await deleteFee(session, deleteTarget.id);
+        setActionBanner(`Fee record "${deleteTarget.name}" deleted successfully.`);
+      } else {
+        await deleteStaff(session, deleteTarget.id);
+        setActionBanner(`"${deleteTarget.name}" removed from staff list.`);
+      }
+      setDeleteTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete item. Please try again.");
+    } finally {
+      setDeletingItem(false);
+    }
+  }
+
+  async function handleChangeBatchTeacher(batchId: string, staffId: string) {
+    const selected = teachersOnly.find((t) => t.id === staffId);
+    try {
+      await assignBatchTeacher(
+        session,
+        batchId,
+        selected?.user_id ?? null,
+        selected?.full_name ?? "",
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update teacher. Please try again.");
+    }
+  }
+
+  async function handleEnrollExisting(batchId: string) {
+    const studentId = enrollTargetByBatch[batchId];
+    if (!studentId) {
+      return;
+    }
+    try {
+      await enrollStudentInBatch(session, batchId, studentId);
+      setEnrollTargetByBatch((prev) => ({ ...prev, [batchId]: "" }));
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to enroll student in batch. Please try again.");
+    }
+  }
+
+  function normalizedDueDay(): number {
+    const parsed = Number(feeDueDay);
+    if (!Number.isFinite(parsed)) {
+      return 10;
+    }
+    return Math.min(28, Math.max(1, Math.round(parsed)));
+  }
+
+  async function persistQrImageChange(nextQrUrl: string, successText: string) {
+    const trimmedUpi = upiId.trim();
+    const validUpi = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(trimmedUpi)
+      ? trimmedUpi
+      : savedUpiId;
+    const saved = await saveFeeSettings(session, {
+      upi_id: validUpi,
+      upi_payee_name: upiPayeeName || activeMembership.institute_name,
+      default_monthly_fee: Number(defaultMonthlyFee) || 0,
+      upi_qr_image_url: nextQrUrl,
+      auto_generate_monthly_fees: autoGenerateMonthlyFees,
+      fee_due_day: normalizedDueDay(),
+      institute_address: instituteAddress.trim(),
+    });
+    setUpiQrImageUrl(saved.upi_qr_image_url ?? nextQrUrl);
+    setUpiSavedMsg(successText);
+  }
+
+  async function handleQrFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    setUploadingQr(true);
+    setError(null);
+    setFeeFormError(null);
+    setUpiSavedMsg(null);
+    try {
+      const publicUrl = await uploadCoachingAsset(
+        file,
+        "upi-qr",
+        activeMembership.institute_id,
+      );
+      setUpiQrImageUrl(publicUrl);
+      await persistQrImageChange(
+        publicUrl,
+        "Custom UPI QR image uploaded and saved successfully!",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to upload QR image. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    } finally {
+      setUploadingQr(false);
+      event.target.value = "";
+    }
+  }
+
+  async function handleRemoveQrImage() {
+    setUploadingQr(true);
+    setError(null);
+    setFeeFormError(null);
+    setUpiSavedMsg(null);
+    try {
+      setUpiQrImageUrl("");
+      await persistQrImageChange("", "Custom UPI QR image removed successfully.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to remove QR image. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    } finally {
+      setUploadingQr(false);
+    }
+  }
+
+  async function handleToggleAutoMonthlyFees(enabled: boolean) {
+    setAutoGenerateMonthlyFees(enabled);
+    setSavingUpi(true);
+    setError(null);
+    setFeeFormError(null);
+    setUpiSavedMsg(null);
+    try {
+      const trimmedUpi = upiId.trim();
+      const validUpi = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(trimmedUpi)
+        ? trimmedUpi
+        : savedUpiId;
+      const saved = await saveFeeSettings(session, {
+        upi_id: validUpi,
+        upi_payee_name: upiPayeeName || activeMembership.institute_name,
+        default_monthly_fee: Number(defaultMonthlyFee) || 0,
+        upi_qr_image_url: upiQrImageUrl,
+        auto_generate_monthly_fees: enabled,
+        fee_due_day: normalizedDueDay(),
+        institute_address: instituteAddress.trim(),
+      });
+      setAutoGenerateMonthlyFees(Boolean(saved.auto_generate_monthly_fees));
+      setUpiSavedMsg(
+        enabled
+          ? "Auto-Generate Monthly Fees enabled! Monthly pending fees will generate automatically."
+          : "Auto-Generate Monthly Fees disabled.",
+      );
+      if (enabled) {
+        await loadAll();
+      }
+    } catch (err) {
+      setAutoGenerateMonthlyFees(!enabled);
+      const msg = err instanceof Error ? err.message : "Failed to update auto-fee settings. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    } finally {
+      setSavingUpi(false);
+    }
+  }
+
+  async function handleGenerateMonthlyFeesNow() {
+    setGeneratingMonthlyFees(true);
+    setError(null);
+    setFeeFormError(null);
+    setUpiSavedMsg(null);
+    try {
+      const result = await generateMonthlyFees(session);
+      await loadAll();
+      if (result.created_count > 0) {
+        setUpiSavedMsg(
+          `${result.billing_month} (${result.fee_label}) ke ${result.created_count} students ki pending fee generate ho gayi!` +
+            (result.skipped_existing_count > 0
+              ? ` (${result.skipped_existing_count} already existing skipped)`
+              : ""),
+        );
+      } else {
+        setUpiSavedMsg(
+          `No new duplicate fees created for ${result.billing_month} (` +
+            `${result.skipped_existing_count} already generated, ${result.skipped_no_fee_count} without batch/default fee).`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to generate monthly fees. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    } finally {
+      setGeneratingMonthlyFees(false);
+    }
+  }
+
+  async function handleSaveUpiSettings(event: React.FormEvent) {
+    event.preventDefault();
+    setSavingUpi(true);
+    setError(null);
+    setFeeFormError(null);
+    setUpiSavedMsg(null);
+    try {
+      const saved = await saveFeeSettings(session, {
+        upi_id: upiId,
+        upi_payee_name: upiPayeeName || activeMembership.institute_name,
+        default_monthly_fee: Number(defaultMonthlyFee) || 0,
+        upi_qr_image_url: upiQrImageUrl,
+        auto_generate_monthly_fees: autoGenerateMonthlyFees,
+        fee_due_day: normalizedDueDay(),
+        institute_address: instituteAddress.trim(),
+      });
+      setUpiId(saved.upi_id);
+      setSavedUpiId(saved.upi_id);
+      setUpiPayeeName(saved.upi_payee_name);
+      setUpiQrImageUrl(saved.upi_qr_image_url ?? "");
+      setInstituteAddress(saved.institute_address ?? instituteAddress.trim());
+      setAutoGenerateMonthlyFees(Boolean(saved.auto_generate_monthly_fees));
+      setFeeDueDay(String(saved.fee_due_day ?? normalizedDueDay()));
+      setUpiSavedMsg(
+        saved.upi_id
+          ? `UPI ID (${saved.upi_id}) and fee settings saved successfully!`
+          : "Fee and receipt settings saved successfully!",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save UPI settings. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    } finally {
+      setSavingUpi(false);
+    }
+  }
+
+  function openSingleFeeForm() {
+    setFeeFormError(null);
+    setError(null);
+    setFeeStudentFilterBatchId("");
+    setFeeStudentSearch("");
+    setFeeEntryStatus("pending");
+    setFeeEntryPaymentMode("cash");
+    setFeeFormMode((prev) => (prev === "single" ? "none" : "single"));
+  }
+
+  function openBulkFeeForm() {
+    setFeeFormError(null);
+    setError(null);
+    const targetBatchId = feeBatchId || batches[0]?.id || "";
+    if (targetBatchId) {
+      setFeeBatchId(targetBatchId);
+      const batchFee = batchMap.get(targetBatchId)?.monthly_fee;
+      if (batchFee !== undefined && batchFee !== null && batchFee > 0) {
+        setFeeAmount(String(batchFee));
+      } else if (defaultMonthlyFee) {
+        setFeeAmount(defaultMonthlyFee);
+      }
+    }
+    setFeeFormMode((prev) => (prev === "bulk" ? "none" : "bulk"));
+  }
+
+  function handleBulkBatchSelectChange(nextBatchId: string) {
+    setFeeBatchId(nextBatchId);
+    const batchFee = batchMap.get(nextBatchId)?.monthly_fee;
+    if (batchFee !== undefined && batchFee !== null && batchFee > 0) {
+      setFeeAmount(String(batchFee));
+    }
+  }
+
+  async function handleCreateFeeSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setFeeFormError(null);
+    setError(null);
+    const cleanLabel = feeLabel.trim();
+    if (cleanLabel.length < 2) {
+      setFeeFormError("Fee description must be at least 2 characters long.");
+      return;
+    }
+    const amountVal = Number(feeAmount);
+    if (!Number.isFinite(amountVal) || amountVal <= 0) {
+      setFeeFormError("Fee amount must be greater than 0.");
+      return;
+    }
+    setSavingFee(true);
+    try {
+      if (feeFormMode === "bulk") {
+        if (!feeBatchId) {
+          setFeeFormError("Please select a batch first.");
+          return;
+        }
+        const bulkRes = await createBulkBatchFees(session, {
+          batch_id: feeBatchId,
+          fee_label: cleanLabel,
+          billing_month: feeDueDate.slice(0, 7),
+          amount: amountVal,
+          due_date: feeDueDate,
+          notes: feeNotes,
+        });
+        const batchName = batchMap.get(feeBatchId)?.name ?? "Batch";
+        setActionBanner(
+          bulkRes.created_count > 0
+            ? `Generated fees for ${bulkRes.created_count} student${bulkRes.created_count === 1 ? "" : "s"} in ${batchName}`
+            : `Fee "${cleanLabel}" already exists for all students in ${batchName}.`,
+        );
+      } else {
+        if (!feeStudentId) {
+          setFeeFormError("Please select a student from the list.");
+          return;
+        }
+        const created = await createFee(session, {
+          student_id: feeStudentId,
+          fee_label: cleanLabel,
+          billing_month: feeDueDate.slice(0, 7),
+          amount: amountVal,
+          due_date: feeDueDate,
+          status: feeEntryStatus,
+          payment_mode: feeEntryStatus === "paid" ? feeEntryPaymentMode : "",
+          notes: feeNotes,
+        });
+        setActionBanner(
+          `${created.student_name} ke liye "${created.fee_label}" fee save ho gayi!`,
+        );
+      }
+      setFeeLabel("");
+      setFeeNotes("");
+      setFeeStudentSearch("");
+      setFeeFormMode("none");
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save fee entry. Please try again.";
+      setFeeFormError(msg);
+      setError(msg);
+    } finally {
+      setSavingFee(false);
+    }
+  }
+
+  async function handleToggleFeeStatus(fee: StudentFeeItem, nextStatus: FeeStatus) {
+    setError(null);
+    setFeeFormError(null);
+    try {
+      const mode = feeModeByRow[fee.id] || "upi";
+      await updateFeeStatus(session, fee.id, nextStatus, nextStatus === "paid" ? mode : "");
+      setActionBanner(
+        nextStatus === "paid"
+          ? `${fee.student_name} ki fee PAID mark ho gayi!`
+          : `${fee.student_name} ki fee PENDING mark ho gayi.`,
+      );
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update fee status. Please try again.";
+      setError(msg);
+      setFeeFormError(msg);
+    }
+  }
+
+  const stats = [
+    {
+      label: "Active Batches",
+      value: String(batches.length),
+      hint: "Active schedules & assigned faculty",
+      icon: BookOpen,
+      tone: "bg-sky-50 text-sky-600",
+    },
+    {
+      label: "Total Students",
+      value: String(students.length),
+      hint: "Enrolled across all active batches",
+      icon: Users,
+      tone: "bg-indigo-50 text-indigo-600",
+    },
+    {
+      label: "Teachers & Staff",
+      value: String(staff.length),
+      hint: "Active & invited faculty members",
+      icon: UserCheck,
+      tone: "bg-emerald-50 text-emerald-600",
+    },
+    {
+      label: "Setup Status",
+      value: batches.length > 0 && students.length > 0 ? "Live" : "Setup",
+      hint: "Ready for attendance & test marks",
+      icon: CheckCircle2,
+      tone: "bg-amber-50 text-amber-600",
+    },
+  ];
+
+  return (
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
+      <TopBar
+        userEmail={userEmail}
+        memberships={memberships}
+        selectedInstituteId={activeMembership.institute_id}
+        onSelectInstitute={onSelectInstitute}
+        switchViewLabel={onSwitchToTeacherView ? "Switch to Teacher View" : undefined}
+        onSwitchView={onSwitchToTeacherView}
+        onSignOut={onSignOut}
+      />
+
+      <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
+        {/* Welcome Hero */}
+        <section className="rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-violet-600 p-5 text-white shadow-lg shadow-indigo-200/60 sm:p-8">
+          <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
+                <Sparkles className="h-3.5 w-3.5" />
+                Owner Control Center
+              </span>
+              <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
+                {activeMembership.institute_name}
+              </h1>
+              <p className="mt-1 text-sm text-indigo-100">
+                Manage batches, track attendance, collect fees, and generate tests effortlessly.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap">
+              <button
+                type="button"
+                onClick={openCreateBatchModal}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-indigo-700 shadow-sm transition hover:bg-indigo-50 sm:w-auto"
+              >
+                <Plus className="h-4 w-4" />
+                New Batch
+              </button>
+              <button
+                type="button"
+                onClick={() => openStudentModal()}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/25 sm:w-auto"
+              >
+                <GraduationCap className="h-4 w-4" />
+                Add Student
+              </button>
+              <button
+                type="button"
+                onClick={openInviteTeacherModal}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 sm:w-auto"
+              >
+                <UserPlus className="h-4 w-4" />
+                Invite Teacher
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Compact Auto-Closing Success / Invite Banner (4s) */}
+        {shareBanner && (
+          <div
+            role="status"
+            className="flex flex-col justify-between gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 sm:flex-row sm:items-center"
+          >
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold text-emerald-950 sm:text-sm">
+                {shareBanner.title}
+              </p>
+              <p className="truncate text-[11px] text-emerald-800">{shareBanner.subtitle}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {shareBanner.inviteLink && (
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(shareBanner.inviteLink ?? "")}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
+                  <span>Copy Link</span>
+                </button>
+              )}
+              <a
+                href={shareBanner.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>Share Login on WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setShareBanner(null)}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-emerald-800 hover:bg-emerald-100"
+                aria-label="Close notice"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {actionBanner && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 sm:text-sm"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span className="truncate">{actionBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionBanner(null)}
+              className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-100"
+              aria-label="Close alert"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900 sm:text-sm"
+          >
+            <span className="min-w-0 flex-1">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="min-h-[36px] font-bold text-rose-700 hover:underline"
+            >
+              Close
+            </button>
+          </div>
+        )}
+
+        {/* Top Daily Actions */}
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-xs">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                <Zap className="h-4 w-4" />
+              </div>
+              <h2 className="text-sm font-extrabold text-[#0F172A] tracking-tight sm:text-base">
+                Top Daily Actions
+              </h2>
+            </div>
+            <span className="text-xs font-semibold text-slate-500">Quick 1-Tap Shortcuts</span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 sm:gap-4">
+            <button
+              type="button"
+              aria-label="Quick Mark Attendance"
+              onClick={() => {
+                if (onSwitchToTeacherView) {
+                  onSwitchToTeacherView();
+                } else if (batches.length > 0) {
+                  openBatchDetail(batches[0]);
+                  setDetailTab("attendance");
+                }
+              }}
+              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2.5 sm:p-4 text-center transition hover:bg-indigo-100/70 hover:border-indigo-300 active:scale-[0.98]"
+            >
+              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200 transition group-hover:scale-105">
+                <ClipboardCheck className="h-5 w-5 sm:h-6 sm:w-6" />
+              </div>
+              <div>
+                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Mark Attendance</span>
+                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">10-sec daily roll call</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Quick Collect Fee"
+              onClick={openSingleFeeForm}
+              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 sm:p-4 text-center transition hover:bg-emerald-100/70 hover:border-emerald-300 active:scale-[0.98]"
+            >
+              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200 transition group-hover:scale-105">
+                <IndianRupee className="h-5 w-5 sm:h-6 sm:w-6" />
+              </div>
+              <div>
+                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Collect Fee</span>
+                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Instant PDF receipt &amp; UPI</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-label="New Admission Entry"
+              onClick={() => openStudentModal()}
+              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-sky-100 bg-sky-50/50 p-2.5 sm:p-4 text-center transition hover:bg-sky-100/70 hover:border-sky-300 active:scale-[0.98]"
+            >
+              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-sky-600 text-white shadow-sm shadow-sky-200 transition group-hover:scale-105">
+                <UserPlus className="h-5 w-5 sm:h-6 sm:w-6" />
+              </div>
+              <div>
+                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">New Admission</span>
+                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Fast admission entry</span>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        {/* Overview KPIs */}
+        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+          {stats.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.label}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-slate-500">{item.label}</span>
+                  <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:h-9 sm:w-9 ${item.tone}`}>
+                    <Icon className="h-4 w-4" />
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3 sm:text-2xl">
+                  {item.value}
+                </p>
+                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:text-xs">{item.hint}</p>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* Workspace Card + Responsive Bottom/Top Tabs */}
+        <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:border-b md:border-slate-100 md:pb-4">
+            {/* Sticky bottom navigation on mobile (< 768px), pill tabs on desktop (>= 768px) */}
+            <div
+              role="tablist"
+              aria-label="Owner sections"
+              className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200/90 bg-white/95 px-1 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] backdrop-blur md:static md:z-auto md:flex md:flex-wrap md:justify-start md:gap-2 md:border-0 md:bg-transparent md:p-0 md:shadow-none"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "batches"}
+                onClick={() => setActiveTab("batches")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "batches"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span className="truncate">Batches ({batches.length})</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "students"}
+                onClick={() => setActiveTab("students")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "students"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                <span className="truncate">Students ({students.length})</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "fees"}
+                onClick={() => setActiveTab("fees")}
+                className={`relative flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "fees"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <IndianRupee className="h-4 w-4 shrink-0" />
+                <span className="truncate">Fees &amp; UPI</span>
+                {feeSummary.pending_count + feeSummary.verification_pending_count > 0 && (
+                  <span
+                    className={`absolute top-1 right-2 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold md:static md:text-[10px] ${
+                      activeTab === "fees"
+                        ? "bg-indigo-600 text-white md:bg-white/20"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {feeSummary.pending_count + feeSummary.verification_pending_count}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "staff"}
+                onClick={() => setActiveTab("staff")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "staff"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <UserCheck className="h-4 w-4 shrink-0" />
+                <span className="truncate">Staff ({staff.length})</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "tests"}
+                onClick={() => setActiveTab("tests")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "tests"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <Award className="h-4 w-4 shrink-0" />
+                <span className="truncate">Tests &amp; Marks</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "notices"}
+                onClick={() => setActiveTab("notices")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "notices"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <Megaphone className="h-4 w-4 shrink-0" />
+                <span className="truncate">Notices ({notices.length})</span>
+              </button>
+            </div>
+
+            {activeTab === "students" && (
+              <div className="relative w-full md:w-64">
+                <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search student name, roll no, or phone..."
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
+                />
+              </div>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="py-12 text-center text-sm text-slate-500">
+              Loading coaching records...
+            </div>
+          ) : activeTab === "batches" ? (
+            batches.length === 0 ? (
+              <div className="py-12 text-center">
+                <BookOpen className="mx-auto h-10 w-10 text-slate-300" />
+                <h2 className="mt-3 text-base font-bold text-[#0F172A]">No batches created yet</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Click "New Batch" above to set up your first batch.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 gap-4 md:mt-5 md:grid-cols-2">
+                {batches.map((batch) => {
+                  const notEnrolled = students.filter((s) => !s.batch_ids.includes(batch.id));
+                  const selectedStaffMatch = teachersOnly.find(
+                    (t) =>
+                      (batch.teacher_user_id && t.user_id === batch.teacher_user_id) ||
+                      (batch.teacher_name && t.full_name === batch.teacher_name),
+                  );
+                  return (
+                    <article
+                      key={batch.id}
+                      onClick={() => openBatchDetail(batch)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openBatchDetail(batch);
+                        }
+                      }}
+                      className="flex cursor-pointer flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-left transition hover:border-indigo-300 hover:bg-white hover:shadow-md sm:p-5"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                                {batch.subject}
+                              </span>
+                              {batch.monthly_fee !== undefined && batch.monthly_fee !== null && (
+                                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                                  ₹{batch.monthly_fee}/mo
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="mt-2 break-words text-base font-bold text-[#0F172A]">
+                              {batch.name}
+                            </h3>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-xs">
+                              {batch.student_count} Students
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Edit batch ${batch.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditBatchModal(batch);
+                              }}
+                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete batch ${batch.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteTarget({
+                                  kind: "batch",
+                                  id: batch.id,
+                                  name: batch.name,
+                                });
+                              }}
+                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {batch.schedule_text && (
+                          <p className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span>{batch.schedule_text}</span>
+                          </p>
+                        )}
+                        <p className="mt-1.5 text-[11px] font-semibold text-indigo-600">
+                          Tap batch card to view students, attendance & marks →
+                        </p>
+
+                        <div
+                          className="mt-3"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <label className="block text-xs font-semibold text-slate-500">
+                            Assigned Teacher
+                            <select
+                              value={selectedStaffMatch?.id ?? ""}
+                              onChange={(e) => void handleChangeBatchTeacher(batch.id, e.target.value)}
+                              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="">
+                                {batch.teacher_name
+                                  ? `${batch.teacher_name} (Assigned)`
+                                  : "Select Teacher..."}
+                              </option>
+                              {teachersOnly.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.full_name} ({ROLE_LABELS[t.role] ?? t.role})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div
+                        className="mt-4 flex flex-col gap-2 border-t border-slate-200/70 pt-3 sm:flex-row sm:flex-wrap sm:items-center"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openStudentModal(batch.id)}
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 sm:w-auto"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          New Student
+                        </button>
+
+                        {notEnrolled.length > 0 && (
+                          <div className="flex w-full flex-1 items-center gap-1.5 sm:w-auto">
+                            <select
+                              aria-label={`Enroll student in ${batch.name}`}
+                              value={enrollTargetByBatch[batch.id] ?? ""}
+                              onChange={(e) =>
+                                setEnrollTargetByBatch((prev) => ({
+                                  ...prev,
+                                  [batch.id]: e.target.value,
+                                }))
+                              }
+                              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 sm:text-sm"
+                            >
+                              <option value="">Enroll existing student...</option>
+                              {notEnrolled.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.full_name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => void handleEnrollExisting(batch.id)}
+                              disabled={!enrollTargetByBatch[batch.id]}
+                              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            >
+                              Add
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )
+          ) : activeTab === "students" ? (
+            filteredStudents.length === 0 ? (
+              <div className="py-12 text-center">
+                <Users className="mx-auto h-10 w-10 text-slate-300" />
+                <h2 className="mt-3 text-base font-bold text-[#0F172A]">No students found</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Click "Add Student" above to register your first admission.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 divide-y divide-slate-100 md:mt-5">
+                {filteredStudents.map((stu) => {
+                  const inviteUrl = buildWhatsAppUrl(
+                    stu.parent_phone_e164 || stu.phone_e164,
+                    buildStudentInviteMessage({
+                      studentName: stu.full_name,
+                      phoneE164: stu.phone_e164,
+                      loginPin: stu.login_pin,
+                      instituteName: activeMembership.institute_name,
+                      appUrl,
+                    }),
+                  );
+                  return (
+                    <div
+                      key={stu.id}
+                      className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setDetailStudent(stu)}
+                        className="min-w-0 flex-1 text-left transition hover:opacity-85"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-[#0F172A] underline-offset-2 hover:underline sm:text-base">
+                            {stu.full_name}
+                          </span>
+                          {stu.roll_number && (
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                              Roll: {stu.roll_number}
+                            </span>
+                          )}
+                          {stu.course && (
+                            <span className="rounded-md bg-violet-50 px-2 py-0.5 text-xs font-semibold text-violet-700">
+                              {stu.course}
+                            </span>
+                          )}
+                          {stu.login_pin && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-extrabold text-emerald-800">
+                              <KeyRound className="h-3 w-3" />
+                              PIN: {stu.login_pin}
+                            </span>
+                          )}
+                          {typeof stu.attendance_percentage === "number" && (
+                            <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-700">
+                              Att: {stu.attendance_percentage}%
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 break-words text-xs text-slate-600">
+                          Mobile: <strong className="text-[#0F172A]">{stu.phone_e164}</strong>
+                          {stu.parent_name ? ` • Parent: ${stu.parent_name}` : ""}
+                          {stu.parent_phone_e164 ? ` (${stu.parent_phone_e164})` : ""}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {stu.batch_ids.length > 0 ? (
+                            stu.batch_ids.map((bId) => (
+                              <span
+                                key={bId}
+                                className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700"
+                              >
+                                {batchMap.get(bId)?.name ?? "Batch"}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-amber-700">Not Enrolled</span>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setDetailStudent(stu)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100"
+                        >
+                          <Eye className="h-3.5 w-3.5 shrink-0" />
+                          <span>Details</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Copy credentials ${stu.full_name}`}
+                          onClick={() => void handleCopyStudentCredentials(stu)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                        >
+                          <Copy className="h-3.5 w-3.5 shrink-0" />
+                          <span>{copiedCredStudentId === stu.id ? "Copied!" : "Copy PIN"}</span>
+                        </button>
+                        <a
+                          href={inviteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-initial"
+                        >
+                          <MessageCircle className="h-4 w-4 shrink-0" />
+                          <span>Share Login on WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          aria-label={`Edit student ${stu.full_name}`}
+                          onClick={() => openEditStudentModal(stu)}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete student ${stu.full_name}`}
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: "student",
+                              id: stu.id,
+                              name: stu.full_name,
+                            })
+                          }
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : activeTab === "fees" ? (
+            <div className="mt-4 space-y-5 md:mt-5">
+              {/* UPI Settings Card */}
+              <form
+                onSubmit={(e) => void handleSaveUpiSettings(e)}
+                className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="h-4 w-4 shrink-0 text-indigo-600" />
+                    <h2 className="text-sm font-bold text-[#0F172A]">
+                      Coaching UPI ID & Fee Setup
+                    </h2>
+                  </div>
+                  {upiId && (
+                    <span className="rounded-full bg-emerald-100 px-3 py-0.5 text-xs font-bold text-emerald-800">
+                      Active UPI: {upiId}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Coaching UPI ID
+                    <input
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                      placeholder="e.g. apexcoaching@upi"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Payee Name
+                    <input
+                      value={upiPayeeName}
+                      onChange={(e) => setUpiPayeeName(e.target.value)}
+                      placeholder={activeMembership.institute_name}
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Default Monthly Fee (₹)
+                    <input
+                      type="number"
+                      min={0}
+                      value={defaultMonthlyFee}
+                      onChange={(e) => setDefaultMonthlyFee(e.target.value)}
+                      placeholder="e.g. 1500"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <div className="flex items-end">
+                    <button
+                      type="submit"
+                      disabled={savingUpi || uploadingQr}
+                      className="min-h-[44px] w-full rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {savingUpi ? "Saving..." : "Save UPI Settings"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Automated Monthly Fees & Official Receipt Address */}
+                <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-indigo-100 bg-white/85 p-3.5 sm:grid-cols-2 lg:grid-cols-12">
+                  <label className="block text-xs font-semibold text-slate-700 lg:col-span-5">
+                    Coaching Address (PDF Receipt ke liye)
+                    <input
+                      value={instituteAddress}
+                      onChange={(e) => setInstituteAddress(e.target.value)}
+                      placeholder="e.g. 2nd Floor, Station Road, Jaipur"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 lg:col-span-2">
+                    Due Day (1–28)
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={feeDueDay}
+                      onChange={(e) => setFeeDueDay(e.target.value)}
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <div className="flex flex-col justify-end lg:col-span-3">
+                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-[#0F172A]">
+                      <input
+                        type="checkbox"
+                        checked={autoGenerateMonthlyFees}
+                        onChange={(e) => void handleToggleAutoMonthlyFees(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Auto-Generate Monthly Fees</span>
+                    </label>
+                  </div>
+                  <div className="flex items-end lg:col-span-2">
+                    <button
+                      type="button"
+                      disabled={generatingMonthlyFees || savingUpi}
+                      onClick={() => void handleGenerateMonthlyFeesNow()}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60"
+                    >
+                      <CalendarClock className="h-4 w-4 shrink-0" />
+                      <span>
+                        {generatingMonthlyFees
+                          ? "Generating..."
+                          : "Generate Current Month Fees Now"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Custom UPI QR Image Upload (Optional) */}
+                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-indigo-100 bg-white/80 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-3">
+                    {upiQrImageUrl ? (
+                      <img
+                        src={upiQrImageUrl}
+                        alt="Custom Coaching UPI QR"
+                        className="h-14 w-14 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-0.5"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
+                        <QrCode className="h-6 w-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#0F172A]">
+                        Custom UPI QR Code Image (Optional)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Students automatically see dynamic UPI QR codes with exact amounts generated from your UPI ID.
+                        You can also optionally upload your custom bank or UPI QR image.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100">
+                      {uploadingQr ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Uploading...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>{upiQrImageUrl ? "Change QR Image" : "Upload QR Image"}</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(e) => void handleQrFileUpload(e)}
+                        disabled={uploadingQr}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {upiQrImageUrl && (
+                      <button
+                        type="button"
+                        disabled={uploadingQr}
+                        onClick={() => void handleRemoveQrImage()}
+                        className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        Remove QR
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {upiSavedMsg && (
+                  <div
+                    role="status"
+                    className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800"
+                  >
+                    <span>{upiSavedMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUpiSavedMsg(null)}
+                      aria-label="Close UPI notice"
+                      className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </form>
+
+              {/* Fee Summary Cards */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-4">
+                  <span className="text-xs font-semibold text-emerald-800">Total Collected</span>
+                  <p className="mt-1 text-2xl font-extrabold text-emerald-950">
+                    ₹{computedFeeSummary.total_collected.toLocaleString("en-IN")}
+                  </p>
+                  <p className="text-xs text-emerald-700">
+                    {computedFeeSummary.paid_count} fee(s) paid
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-amber-200/80 bg-amber-50/60 p-4">
+                  <span className="text-xs font-semibold text-amber-800">Total Pending</span>
+                  <p className="mt-1 text-2xl font-extrabold text-amber-950">
+                    ₹{computedFeeSummary.total_pending.toLocaleString("en-IN")}
+                  </p>
+                  <p className="text-xs text-amber-700">
+                    {computedFeeSummary.pending_count} pending •{" "}
+                    {computedFeeSummary.verification_pending_count} awaiting approval
+                  </p>
+                </div>
+                <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                  <span className="text-xs font-semibold text-slate-600">Quick Fee Entry</span>
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+                    <button
+                      type="button"
+                      onClick={openSingleFeeForm}
+                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition sm:w-auto ${
+                        feeFormMode === "single"
+                          ? "bg-indigo-700 text-white ring-2 ring-indigo-300"
+                          : "bg-indigo-600 text-white hover:bg-indigo-700"
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Student Fee
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openBulkFeeForm}
+                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition sm:w-auto ${
+                        feeFormMode === "bulk"
+                          ? "border-indigo-600 bg-indigo-50 text-indigo-800 ring-2 ring-indigo-200"
+                          : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Bulk Batch Fee
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {feeFormError && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900 sm:text-sm"
+                >
+                  <span>{feeFormError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFeeFormError(null)}
+                    aria-label="Close fee error"
+                    className="rounded-lg p-1 text-rose-700 hover:bg-rose-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Separate Single Student Fee / Bulk Batch Fee Forms */}
+              {feeFormMode !== "none" && (
+                <form
+                  onSubmit={(e) => void handleCreateFeeSubmit(e)}
+                  className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 sm:p-5"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-extrabold text-[#0F172A]">
+                      {feeFormMode === "bulk"
+                        ? "Bulk Batch Fee — Generate Fee for All Students"
+                        : "Single Student Fee Entry"}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeeFormMode("none");
+                        setFeeFormError(null);
+                      }}
+                      className="min-h-[36px] text-xs font-bold text-slate-500 hover:text-[#0F172A]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+
+                  {feeFormMode === "single" ? (
+                    <div className="space-y-3 rounded-2xl border border-indigo-100 bg-white p-3.5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Filter by Batch (Optional)
+                          <select
+                            aria-label="Filter fee students by batch"
+                            value={feeStudentFilterBatchId}
+                            onChange={(e) => setFeeStudentFilterBatchId(e.target.value)}
+                            className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-[#0F172A]"
+                          >
+                            <option value="">All Batches ({uniqueStudents.length} Students)</option>
+                            {batches.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name} ({b.student_count} students)
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Search Student (Name / Roll No / Mobile)
+                          <div className="relative mt-1">
+                            <Search className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
+                            <input
+                              type="text"
+                              value={feeStudentSearch}
+                              onChange={(e) => setFeeStudentSearch(e.target.value)}
+                              placeholder="Type name or roll no..."
+                              className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-8 pl-9 text-sm text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none"
+                            />
+                            {feeStudentSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setFeeStudentSearch("")}
+                                aria-label="Clear student search"
+                                className="absolute top-2 right-2 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      </div>
+
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Select Student ({selectableFeeStudents.length} available)
+                        <select
+                          aria-label="Student Chunein"
+                          value={feeStudentId}
+                          onChange={(e) => setFeeStudentId(e.target.value)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                        >
+                          {selectableFeeStudents.length === 0 ? (
+                            <option value="">No matching student found</option>
+                          ) : (
+                            selectableFeeStudents.map((s) => {
+                              const studentBatchText = s.batch_ids
+                                .map((bId) => batchMap.get(bId)?.name)
+                                .filter((name): name is string => Boolean(name))
+                                .join(", ");
+                              const metaParts = [
+                                studentBatchText || "No Batch",
+                                s.roll_number || undefined,
+                              ].filter(Boolean);
+                              return (
+                                <option key={s.id} value={s.id}>
+                                  {s.full_name} ({metaParts.join(" - ")})
+                                </option>
+                              );
+                            })
+                          )}
+                        </select>
+                      </label>
+                    </div>
+                  ) : (
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Select Batch
+                      <select
+                        aria-label="Bulk Select Batch"
+                        value={feeBatchId}
+                        onChange={(e) => handleBulkBatchSelectChange(e.target.value)}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                      >
+                        {batches.length === 0 ? (
+                          <option value="">No batches created yet</option>
+                        ) : (
+                          batches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name} ({b.student_count} students
+                              {b.monthly_fee !== undefined && b.monthly_fee !== null
+                                ? ` • ₹${b.monthly_fee}/mo`
+                                : ""}
+                              )
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </label>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Fee Description
+                      <input
+                        required
+                        minLength={2}
+                        value={feeLabel}
+                        onChange={(e) => setFeeLabel(e.target.value)}
+                        placeholder={
+                          feeFormMode === "bulk"
+                            ? "e.g. December Tuition Fee"
+                            : "e.g. Monthly Tuition Fee"
+                        }
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Amount (₹)
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={feeAmount}
+                        onChange={(e) => setFeeAmount(e.target.value)}
+                        placeholder="e.g. 1500"
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Due Date
+                      <input
+                        type="date"
+                        required
+                        value={feeDueDate}
+                        onChange={(e) => setFeeDueDate(e.target.value)}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                      />
+                    </label>
+
+                    {feeFormMode === "single" ? (
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Fee Status
+                        <select
+                          aria-label="Fee Status"
+                          value={feeEntryStatus}
+                          onChange={(e) =>
+                            setFeeEntryStatus(e.target.value as "pending" | "paid")
+                          }
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A]"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="paid">Paid</option>
+                        </select>
+                      </label>
+                    ) : (
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Note (Optional)
+                        <input
+                          value={feeNotes}
+                          onChange={(e) => setFeeNotes(e.target.value)}
+                          placeholder="e.g. Monthly batch fee"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                    {feeFormMode === "single" && feeEntryStatus === "paid" && (
+                      <label className="block text-xs font-semibold text-slate-700 sm:w-44">
+                        Payment Mode
+                        <select
+                          aria-label="Payment Mode"
+                          value={feeEntryPaymentMode}
+                          onChange={(e) => setFeeEntryPaymentMode(e.target.value as PaymentMode)}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="upi">UPI</option>
+                          <option value="bank">Bank</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {feeFormMode === "single" && (
+                      <label className="block flex-1 text-xs font-semibold text-slate-700">
+                        Month / Note (Optional)
+                        <input
+                          value={feeNotes}
+                          onChange={(e) => setFeeNotes(e.target.value)}
+                          placeholder="e.g. Physics batch monthly fee"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
+                        />
+                      </label>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={savingFee}
+                      className="min-h-[44px] w-full rounded-xl bg-indigo-600 px-5 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60 sm:ml-auto sm:w-auto"
+                    >
+                      {savingFee ? "Saving fee..." : feeFormMode === "bulk" ? "Generate Entire Batch Fee" : "Save Fee Record"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Filter + Search */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { key: "all", label: `All (${fees.length})` },
+                      {
+                        key: "verification_pending",
+                        label: `Verification Pending (${computedFeeSummary.verification_pending_count})`,
+                      },
+                      { key: "pending", label: `Pending (${computedFeeSummary.pending_count})` },
+                      { key: "paid", label: `Paid (${computedFeeSummary.paid_count})` },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setFeeFilter(item.key)}
+                      className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                        feeFilter === item.key
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative w-full sm:w-72">
+                  <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={feeSearch}
+                    onChange={(e) => setFeeSearch(e.target.value)}
+                    placeholder="Search student name, roll no, or fee..."
+                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
+                  />
+                  {feeSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setFeeSearch("")}
+                      aria-label="Reset fee search"
+                      className="absolute top-2.5 right-2 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Fee Ledger Cards */}
+              {filteredFees.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
+                  No fee records found for this filter.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredFees.map((fee) => {
+                    const targetPhone = fee.parent_phone_e164 || fee.phone_e164;
+                    const fallbackBatches = (studentMap.get(fee.student_id)?.batch_ids ?? [])
+                      .map((id) => batchMap.get(id)?.name)
+                      .filter((name): name is string => Boolean(name));
+                    const feeBatches =
+                      fee.batch_names && fee.batch_names.length > 0
+                        ? fee.batch_names
+                        : fallbackBatches;
+                    const paymentUrl = buildFeePaymentUrl(appUrl, fee.id);
+                    const reminderUrl = buildWhatsAppUrl(
+                      targetPhone,
+                      buildFeeReminderMessage({
+                        parentName: fee.parent_name,
+                        studentName: fee.student_name,
+                        feeLabel: fee.fee_label,
+                        amount: fee.amount,
+                        dueDate: fee.due_date,
+                        instituteName: activeMembership.institute_name,
+                        upiId,
+                        paymentUrl,
+                      }),
+                    );
+                    const paidDateLabel = fee.paid_at
+                      ? fee.paid_at.slice(0, 10)
+                      : new Date().toISOString().slice(0, 10);
+                    const receiptUrl = buildWhatsAppUrl(
+                      targetPhone,
+                      buildFeeReceiptMessage({
+                        parentName: fee.parent_name,
+                        studentName: fee.student_name,
+                        feeLabel: fee.fee_label,
+                        amount: fee.amount,
+                        paidDate: paidDateLabel,
+                        paymentMode: fee.payment_mode || "upi",
+                        receiptNumber: fee.receipt_number || "PAID",
+                        instituteName: activeMembership.institute_name,
+                      }),
+                    );
+
+                    return (
+                      <article
+                        key={fee.id}
+                        className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/90 bg-slate-50/40 p-4 transition hover:border-indigo-200 hover:bg-white lg:flex-row lg:items-center"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-[#0F172A] sm:text-base">
+                              {fee.student_name}
+                            </span>
+                            {feeBatches.map((bName) => (
+                              <span
+                                key={bName}
+                                className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700"
+                              >
+                                {bName}
+                              </span>
+                            ))}
+                            {fee.roll_number && (
+                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                                Roll: {fee.roll_number}
+                              </span>
+                            )}
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                                fee.status === "paid"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : fee.status === "verification_pending"
+                                    ? "bg-indigo-100 text-indigo-800"
+                                    : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {fee.status === "paid"
+                                ? "Paid"
+                                : fee.status === "verification_pending"
+                                  ? "Verification Pending"
+                                  : "Pending"}
+                            </span>
+                            {fee.status === "paid" && fee.receipt_number && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                <Receipt className="h-3 w-3" />
+                                {fee.receipt_number}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 break-words text-xs text-slate-700 sm:text-sm">
+                            <strong className="text-[#0F172A]">
+                              ₹{fee.amount.toLocaleString("en-IN")}
+                            </strong>{" "}
+                            • {fee.fee_label} • Due: {fee.due_date}
+                          </p>
+                          <p className="mt-0.5 break-words text-[11px] text-slate-500">
+                            {targetPhone ? `Mobile: ${targetPhone}` : ""}
+                            {fee.parent_name ? ` • Parent: ${fee.parent_name}` : ""}
+                            {fee.status === "paid" && fee.paid_at
+                              ? ` • Paid on ${fee.paid_at.slice(0, 10)} (${(fee.payment_mode || "upi").toUpperCase()})`
+                              : ""}
+                          </p>
+                          {(fee.utr_number || fee.payment_proof_url) && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                              {fee.utr_number && (
+                                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-800">
+                                  UTR: {fee.utr_number}
+                                </span>
+                              )}
+                              {fee.payment_proof_url && (
+                                <a
+                                  href={fee.payment_proof_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-bold text-indigo-700 hover:bg-slate-50"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  View Screenshot
+                                </a>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                          {fee.status === "verification_pending" ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFeeStatus(fee, "paid")}
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 sm:w-auto"
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                                Approve & Mark Paid
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFeeStatus(fee, "pending")}
+                                className="min-h-[44px] w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 sm:w-auto"
+                              >
+                                Reject / Mark Pending
+                              </button>
+                            </>
+                          ) : fee.status === "pending" ? (
+                            <>
+                              <select
+                                aria-label={`Payment mode for ${fee.student_name}`}
+                                value={feeModeByRow[fee.id] || "upi"}
+                                onChange={(e) =>
+                                  setFeeModeByRow((prev) => ({
+                                    ...prev,
+                                    [fee.id]: e.target.value as PaymentMode,
+                                  }))
+                                }
+                                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 sm:w-auto"
+                              >
+                                <option value="upi">UPI</option>
+                                <option value="cash">Cash</option>
+                                <option value="bank">Bank</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFeeStatus(fee, "paid")}
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 sm:w-auto"
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                                Mark Paid
+                              </button>
+                              <a
+                                href={reminderUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                Send Fee Reminder
+                              </a>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  printFeeReceipt({
+                                    instituteName: activeMembership.institute_name,
+                                    instituteAddress,
+                                    receiptNumber: fee.receipt_number,
+                                    studentName: fee.student_name,
+                                    rollNumber: fee.roll_number,
+                                    batchOrClass:
+                                      fee.batch_names?.join(", ") ||
+                                      studentMap.get(fee.student_id)?.course ||
+                                      "",
+                                    feeLabel: fee.fee_label,
+                                    billingMonth: fee.billing_month,
+                                    amount: fee.amount,
+                                    paymentMode: fee.payment_mode,
+                                    paidAt: fee.paid_at,
+                                    dueDate: fee.due_date,
+                                    utrNumber: fee.utr_number,
+                                  })
+                                }
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 sm:w-auto"
+                              >
+                                <Printer className="h-4 w-4" />
+                                Download Receipt (PDF)
+                              </button>
+                              <a
+                                href={receiptUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                Send Fee Receipt on WhatsApp
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFeeStatus(fee, "pending")}
+                                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:w-auto"
+                              >
+                                Mark Pending
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Delete fee for ${fee.student_name}`}
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: "fee",
+                                id: fee.id,
+                                name: `${fee.student_name} (${fee.fee_label})`,
+                              })
+                            }
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : activeTab === "tests" ? (
+            <div className="mt-4 md:mt-5">
+              <TestsMarksPanel
+                session={session}
+                batches={batches}
+                onError={(msg) => setError(msg)}
+              />
+            </div>
+          ) : activeTab === "notices" ? (
+            <div className="mt-4 md:mt-5">
+              <NoticeBoardPanel
+                session={session}
+                batches={batches}
+                notices={notices}
+                onNoticeCreated={(created) => setNotices((prev) => [created, ...prev])}
+                onNoticeDeleted={(noticeId) =>
+                  setNotices((prev) => prev.filter((item) => item.id !== noticeId))
+                }
+                onError={(msg) => setError(msg)}
+              />
+            </div>
+          ) : staff.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-500">
+              No teachers or staff members invited yet.
+            </div>
+          ) : (
+            <div className="mt-4 divide-y divide-slate-100 md:mt-5">
+              {staff.map((member) => {
+                const inviteLink = buildTeacherInviteUrl({
+                  appUrl: teacherShareOrigin,
+                  email: member.email,
+                  instituteId: activeMembership.institute_id,
+                });
+                const inviteUrl = buildWhatsAppUrl(
+                  member.phone_e164,
+                  buildTeacherInviteMessage({
+                    teacherName: member.full_name,
+                    email: member.email,
+                    instituteName: activeMembership.institute_name,
+                    instituteId: activeMembership.institute_id,
+                    appUrl: teacherShareOrigin,
+                    phoneE164: member.phone_e164,
+                    loginPin: member.login_pin,
+                    authReady: member.auth_ready,
+                  }),
+                );
+                const memberBatches = (member.assigned_batch_ids ?? [])
+                  .map((bId) => batchMap.get(bId)?.name)
+                  .filter((name): name is string => Boolean(name));
+                return (
+                  <div
+                    key={member.id}
+                    className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-[#0F172A]">
+                          {formatProperName(member.full_name) || member.full_name}
+                        </span>
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                          {ROLE_LABELS[member.role] ?? member.role}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            member.status === "active"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {member.status === "active" ? "Active" : "Invited"}
+                        </span>
+                        {member.login_pin && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-extrabold text-emerald-800">
+                            <KeyRound className="h-3 w-3" />
+                            PIN: {member.login_pin}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 break-all text-xs text-slate-500">
+                        {member.email || userEmail || "Registered Owner"}
+                        {member.phone_e164 ? ` • ${member.phone_e164}` : ""}
+                      </p>
+                      {memberBatches.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {memberBatches.map((bName) => (
+                            <span
+                              key={bName}
+                              className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                            >
+                              {bName}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                      {member.role !== "owner" && (
+                        <>
+                          {member.status === "pending" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(inviteLink);
+                                setActionBanner(`Invite signup link copied for ${member.full_name}.`);
+                              }}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
+                            >
+                              <Copy className="h-3.5 w-3.5 shrink-0" />
+                              <span>Copy Invite Link</span>
+                            </button>
+                          )}
+                          <a
+                            href={inviteUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-initial"
+                          >
+                            <MessageCircle className="h-4 w-4 shrink-0" />
+                            <span>Share Login on WhatsApp</span>
+                          </a>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Edit staff ${member.full_name}`}
+                        onClick={() => openEditStaffModal(member)}
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      {member.role !== "owner" && (
+                        <button
+                          type="button"
+                          aria-label={`Delete staff ${member.full_name}`}
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: "staff",
+                              id: member.id,
+                              name: member.full_name,
+                            })
+                          }
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Modals for Batch, Student, Teacher (Create & Edit) */}
+      {activeModal && (
+        <div
+          className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-extrabold text-[#0F172A]">
+                {activeModal === "batch"
+                  ? editingBatch
+                    ? "Edit Batch"
+                    : "Create New Batch"
+                  : activeModal === "student"
+                    ? editingStudent
+                      ? "Edit Student"
+                      : "Add New Student"
+                    : editingStaff
+                      ? "Edit Faculty / Staff"
+                      : "Invite Faculty / Staff"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModal(null);
+                  setEditingBatch(null);
+                  setEditingStudent(null);
+                  setEditingStaff(null);
+                }}
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {activeModal === "batch" && (
+              <form onSubmit={(e) => void handleSaveBatchSubmit(e)} className="mt-4 space-y-4">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Batch ka Naam
+                  <input
+                    required
+                    minLength={2}
+                    value={batchName}
+                    onChange={(e) => setBatchName(e.target.value)}
+                    placeholder="e.g. Class 12 Physics — Morning"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Subject
+                    <input
+                      required
+                      minLength={2}
+                      value={batchSubject}
+                      onChange={(e) => setBatchSubject(e.target.value)}
+                      placeholder="e.g. Physics"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Monthly Fee (₹)
+                    <input
+                      type="number"
+                      min={0}
+                      value={batchMonthlyFee}
+                      onChange={(e) => setBatchMonthlyFee(e.target.value)}
+                      placeholder="e.g. 1500"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                </div>
+
+                <label className="block text-xs font-semibold text-slate-700">
+                  Class Timing
+                  <input
+                    value={batchSchedule}
+                    onChange={(e) => setBatchSchedule(e.target.value)}
+                    placeholder="e.g. Mon-Sat • 04:00 PM - 05:30 PM"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold text-slate-700">
+                  Assign Teacher (Optional)
+                  <select
+                    value={batchTeacherKey}
+                    onChange={(e) => setBatchTeacherKey(e.target.value)}
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">Assign later</option>
+                    {teachersOnly.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {submitting
+                    ? "Save ho raha hai..."
+                    : editingBatch
+                      ? "Update Batch"
+                      : "Save Batch"}
+                </button>
+              </form>
+            )}
+
+            {activeModal === "student" && (
+              <form onSubmit={(e) => void handleSaveStudentSubmit(e)} className="mt-4 space-y-3.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Student ka Naam
+                  <input
+                    required
+                    minLength={2}
+                    value={stuName}
+                    onChange={(e) => setStuName(e.target.value)}
+                    placeholder="e.g. Aarav Sharma"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Student Mobile (Login Number)
+                    <input
+                      required
+                      type="tel"
+                      inputMode="numeric"
+                      value={stuPhone}
+                      onChange={(e) => setStuPhone(e.target.value)}
+                      placeholder="10-digit mobile number"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Roll Number (Optional)
+                    <input
+                      value={stuRoll}
+                      onChange={(e) => setStuRoll(e.target.value)}
+                      placeholder="e.g. A-105"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                </div>
+
+                <label className="block text-xs font-semibold text-slate-700">
+                  Class / Course (Optional)
+                  <input
+                    value={stuCourse}
+                    onChange={(e) => setStuCourse(e.target.value)}
+                    placeholder="e.g. Class 12 Science / JEE Foundation"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Parent Name
+                    <input
+                      value={stuParentName}
+                      onChange={(e) => setStuParentName(e.target.value)}
+                      placeholder="e.g. Rajesh Sharma"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Parent WhatsApp Mobile
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      value={stuParentPhone}
+                      onChange={(e) => setStuParentPhone(e.target.value)}
+                      placeholder="10-digit WhatsApp number"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                </div>
+
+                {matchingPhonesWarning && (
+                  <p
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Student Mobile aur Parent WhatsApp Mobile ek hi number hai — alerts isi number
+                      par jayenge.
+                    </span>
+                  </p>
+                )}
+
+                {editingStudent ? (
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-700">
+                      Enrolled Batches
+                    </span>
+                    <div className="mt-1.5 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+                      {batches.length === 0 ? (
+                        <p className="text-xs text-slate-500">No batches created yet.</p>
+                      ) : (
+                        batches.map((b) => {
+                          const checked = stuEditBatchIds.includes(b.id);
+                          return (
+                            <label
+                              key={b.id}
+                              className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#0F172A]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setStuEditBatchIds((prev) =>
+                                    checked
+                                      ? prev.filter((id) => id !== b.id)
+                                      : [...prev, b.id],
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                              />
+                              <span>
+                                {b.name} ({b.subject})
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Select Batch
+                    <select
+                      value={stuBatchId}
+                      onChange={(e) => setStuBatchId(e.target.value)}
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="">No batch assigned (assign later)</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.subject})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {!editingStudent && (
+                  <p className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
+                    Save karne par student ke liye 4-digit Login PIN apne aap ban jayega.
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {submitting
+                    ? "Save ho raha hai..."
+                    : editingStudent
+                      ? "Update Student"
+                      : "Save Student"}
+                </button>
+              </form>
+            )}
+
+            {activeModal === "teacher" && (
+              <form onSubmit={(e) => void handleSaveTeacherSubmit(e)} className="mt-4 space-y-3.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Teacher / Staff ka Naam
+                  <input
+                    required
+                    minLength={2}
+                    value={teachName}
+                    onChange={(e) => setTeachName(e.target.value)}
+                    placeholder="e.g. Prof. Rohan Verma"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold text-slate-700">
+                  Email Address (Login ke liye)
+                  <input
+                    required
+                    type="email"
+                    disabled={Boolean(editingStaff)}
+                    value={teachEmail}
+                    onChange={(e) => setTeachEmail(e.target.value)}
+                    placeholder="teacher@coaching.in"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 sm:text-sm"
+                  />
+                </label>
+
+                {(!editingStaff || editingStaff.role !== "owner") && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {(!editingStaff || editingStaff.status === "pending") && (
+                      <label className="block text-xs font-semibold text-slate-700">
+                        WhatsApp Mobile (Optional)
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          value={teachPhone}
+                          onChange={(e) => setTeachPhone(e.target.value)}
+                          placeholder="10-digit WhatsApp number"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                        />
+                      </label>
+                    )}
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Role
+                      <select
+                        value={teachRole}
+                        onChange={(e) =>
+                          setTeachRole(e.target.value as "faculty" | "admin" | "front_desk")
+                        }
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                      >
+                        <option value="faculty">Teacher (Faculty)</option>
+                        <option value="admin">Admin</option>
+                        <option value="front_desk">Front Desk</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {!editingStaff && (
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="teach-temp-password"
+                        className="block text-xs font-semibold text-slate-700"
+                      >
+                        Temporary Password (Direct Login ke liye)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setTeachTempPassword(generateTempTeacherPassword())}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-700"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        New Password
+                      </button>
+                    </div>
+                    <div className="relative mt-1">
+                      <input
+                        id="teach-temp-password"
+                        type={showTeachPassword ? "text" : "password"}
+                        minLength={6}
+                        value={teachTempPassword}
+                        onChange={(e) => setTeachTempPassword(e.target.value)}
+                        placeholder="e.g. Teach@4829"
+                        className="min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 pr-10 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowTeachPassword((prev) => !prev)}
+                        aria-label={showTeachPassword ? "Hide password" : "Show password"}
+                        className="absolute inset-y-0 right-1 flex min-w-[36px] items-center justify-center text-slate-400 hover:text-slate-700"
+                      >
+                        {showTeachPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      WhatsApp share par teacher ke liye ready-to-use Email/Password aur Mobile+PIN
+                      dono generate ho jayenge.
+                    </p>
+                  </div>
+                )}
+
+                {(!editingStaff || editingStaff.role !== "owner") && (
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-700">
+                      Assign Batch(es) (Optional)
+                    </span>
+                    <div className="mt-1.5 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+                      {batches.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          No batches created yet — you can assign batches later.
+                        </p>
+                      ) : (
+                        batches.map((b) => {
+                          const checked = teachBatchIds.includes(b.id);
+                          return (
+                            <label
+                              key={b.id}
+                              className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#0F172A]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setTeachBatchIds((prev) =>
+                                    checked
+                                      ? prev.filter((id) => id !== b.id)
+                                      : [...prev, b.id],
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                              />
+                              <span>
+                                {b.name} ({b.subject})
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {submitting
+                    ? "Save ho raha hai..."
+                    : editingStaff
+                      ? "Save Changes"
+                      : "Add Teacher"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Clickable Batch Detail Modal (Students / Attendance / Marks) */}
+      {detailBatch && (
+        <div
+          className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${detailBatch.name} details`}
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                    {detailBatch.subject}
+                  </span>
+                  {detailBatch.monthly_fee !== undefined && detailBatch.monthly_fee !== null && (
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                      ₹{detailBatch.monthly_fee}/mo
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-1.5 text-lg font-extrabold text-[#0F172A]">
+                  {detailBatch.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {detailBatch.schedule_text || "No schedule configured"}
+                  {detailBatch.teacher_name ? ` • Teacher: ${detailBatch.teacher_name}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailBatch(null)}
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close batch details"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex gap-2 border-b border-slate-100 pb-3">
+              {(
+                [
+                  { id: "students", label: "Students", icon: Users },
+                  { id: "attendance", label: "Attendance", icon: ClipboardCheck },
+                  { id: "marks", label: "Marks", icon: Award },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = detailTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDetailTab(tab.id)}
+                    className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition sm:flex-initial sm:text-sm ${
+                      active
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4">
+              {detailTab === "students" ? (
+                (() => {
+                  const batchStudents = students.filter((s) =>
+                    s.batch_ids.includes(detailBatch.id),
+                  );
+                  if (batchStudents.length === 0) {
+                    return (
+                      <p className="py-8 text-center text-sm text-slate-500">
+                        No students enrolled in this batch yet.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="divide-y divide-slate-100">
+                      {batchStudents.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailBatch(null);
+                              setDetailStudent(s);
+                            }}
+                            className="text-left transition hover:opacity-80"
+                          >
+                            <p className="text-sm font-bold text-[#0F172A] underline-offset-2 hover:underline">
+                              {s.full_name}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {s.phone_e164}
+                              {s.roll_number ? ` • Roll ${s.roll_number}` : ""}
+                              {s.course ? ` • ${s.course}` : ""}
+                            </p>
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {typeof s.attendance_percentage === "number" && (
+                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-700">
+                                Att: {s.attendance_percentage}%
+                              </span>
+                            )}
+                            {s.login_pin && (
+                              <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
+                                PIN: {s.login_pin}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()
+              ) : detailTab === "attendance" ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                      <span>Date:</span>
+                      <input
+                        type="date"
+                        value={detailDate}
+                        onChange={(e) => {
+                          setDetailDate(e.target.value);
+                          void loadBatchDetailData(detailBatch.id, e.target.value);
+                        }}
+                        className="min-h-[40px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+                      />
+                    </label>
+                    <div className="flex gap-2 text-xs font-bold">
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">
+                        {detailAttendance.filter((a) => a.status === "present").length} Present
+                      </span>
+                      <span className="rounded-full bg-rose-50 px-2.5 py-1 text-rose-700">
+                        {detailAttendance.filter((a) => a.status === "absent").length} Absent
+                      </span>
+                    </div>
+                  </div>
+                  {loadingBatchDetail ? (
+                    <p className="py-6 text-center text-xs text-slate-500">
+                      Attendance load ho rahi hai...
+                    </p>
+                  ) : detailAttendance.length === 0 ? (
+                    <p className="py-6 text-center text-sm text-slate-500">
+                      No attendance records found for this date.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200">
+                      {detailAttendance.map((entry) => {
+                        const studentObj = studentMap.get(entry.student_id);
+                        const absentPhone = studentObj?.parent_phone_e164 || studentObj?.phone_e164 || "";
+                        const absentAlertUrl =
+                          entry.status === "absent"
+                            ? buildWhatsAppUrl(
+                                absentPhone,
+                                buildAbsenteeAlertMessage({
+                                  studentName: entry.full_name,
+                                  batchName: detailBatch.name,
+                                  date: detailDate,
+                                  instituteName: activeMembership.institute_name,
+                                }),
+                              )
+                            : "";
+                        return (
+                          <div
+                            key={entry.student_id}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+                          >
+                            <span className="text-xs font-bold text-[#0F172A] sm:text-sm">
+                              {entry.full_name}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {entry.status === "absent" && (
+                                <a
+                                  href={absentAlertUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-700"
+                                >
+                                  <MessageCircle className="h-3 w-3" />
+                                  Send Absent WhatsApp Alert
+                                </a>
+                              )}
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
+                                  entry.status === "present"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : entry.status === "absent"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {entry.status}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : loadingBatchDetail ? (
+                <p className="py-6 text-center text-xs text-slate-500">Loading test marks...</p>
+              ) : detailTests.length === 0 ? (
+                <p className="py-6 text-center text-sm text-slate-500">
+                  No test marks recorded for this batch yet.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {detailTests.map((test) => (
+                    <div
+                      key={test.id}
+                      className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-[#0F172A]">{test.title}</h3>
+                        <span className="text-xs font-semibold text-slate-500">
+                          {test.test_date} • Max {test.max_marks}
+                        </span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {test.marks.map((m) => (
+                          <div
+                            key={m.student_id}
+                            className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                          >
+                            <span className="font-semibold text-[#0F172A]">{m.student_name}</span>
+                            <span className="font-extrabold text-indigo-700">
+                              {m.marks_obtained}/{test.max_marks}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Student Details Modal */}
+      {detailStudent && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Student details for ${detailStudent.full_name}`}
+        >
+          {(() => {
+            const stuFees = fees.filter((f) => f.student_id === detailStudent.id);
+            const totalPaid = stuFees
+              .filter((f) => f.status === "paid")
+              .reduce((acc, f) => acc + f.amount, 0);
+            const pendingFees = stuFees.filter((f) => f.status !== "paid");
+            const totalPending = pendingFees.reduce((acc, f) => acc + f.amount, 0);
+            const nextDue = pendingFees
+              .map((f) => f.due_date)
+              .filter(Boolean)
+              .sort()[0];
+            const inviteUrl = buildWhatsAppUrl(
+              detailStudent.parent_phone_e164 || detailStudent.phone_e164,
+              buildStudentInviteMessage({
+                studentName: detailStudent.full_name,
+                phoneE164: detailStudent.phone_e164,
+                loginPin: detailStudent.login_pin,
+                instituteName: activeMembership.institute_name,
+                appUrl,
+              }),
+            );
+
+            return (
+              <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-extrabold text-[#0F172A]">
+                        {detailStudent.full_name}
+                      </h2>
+                      {detailStudent.roll_number && (
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700">
+                          Roll: {detailStudent.roll_number}
+                        </span>
+                      )}
+                      {detailStudent.course && (
+                        <span className="rounded-md bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-700">
+                          {detailStudent.course}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {detailStudent.batch_ids.length > 0
+                        ? detailStudent.batch_ids
+                            .map((bId) => batchMap.get(bId)?.name ?? "Batch")
+                            .join(", ")
+                        : "Not enrolled in any batch yet"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close student details"
+                    onClick={() => setDetailStudent(null)}
+                    className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <p className="font-semibold text-slate-500">Login Credentials</p>
+                    <p className="mt-1 text-sm font-bold text-[#0F172A]">
+                      Mobile: {detailStudent.phone_e164}
+                    </p>
+                    <p className="mt-0.5 font-extrabold text-emerald-700">
+                      4-Digit PIN: {detailStudent.login_pin || "Not set"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <p className="font-semibold text-slate-500">Parent / Guardian Contact</p>
+                    <p className="mt-1 text-sm font-bold text-[#0F172A]">
+                      {detailStudent.parent_name || "No parent name provided"}
+                    </p>
+                    <p className="mt-0.5 text-slate-600">
+                      WhatsApp: {detailStudent.parent_phone_e164 || detailStudent.phone_e164}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <p className="font-semibold text-slate-500">Attendance Summary</p>
+                    <p className="mt-1 text-lg font-extrabold text-sky-700">
+                      {typeof detailStudent.attendance_percentage === "number"
+                        ? `${detailStudent.attendance_percentage}%`
+                        : "No classes yet"}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {detailStudent.attendance_total
+                        ? `${detailStudent.attendance_present ?? 0} / ${detailStudent.attendance_total} classes attended`
+                        : "Attendance mark hone par yahan dikhega"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <p className="font-semibold text-slate-500">Fee Summary</p>
+                    <p className="mt-1 font-bold text-emerald-700">
+                      Paid: ₹{totalPaid.toLocaleString("en-IN")}
+                    </p>
+                    <p className="font-bold text-amber-700">
+                      Pending: ₹{totalPending.toLocaleString("en-IN")}
+                    </p>
+                    {nextDue && (
+                      <p className="mt-0.5 text-[11px] text-slate-600">Next Due: {nextDue}</p>
+                    )}
+                  </div>
+                </div>
+
+                {stuFees.length > 0 && (
+                  <div className="mt-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Fee Records ({stuFees.length})
+                    </p>
+                    <div className="mt-2 divide-y divide-slate-100 rounded-2xl border border-slate-200/80">
+                      {stuFees.slice(0, 5).map((f) => (
+                        <div
+                          key={f.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-[#0F172A]">{f.fee_label}</p>
+                            <p className="text-[11px] text-slate-500">Due: {f.due_date}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-extrabold text-[#0F172A]">
+                              ₹{f.amount.toLocaleString("en-IN")}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                f.status === "paid"
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : f.status === "verification_pending"
+                                    ? "bg-indigo-50 text-indigo-700"
+                                    : "bg-amber-50 text-amber-700"
+                              }`}
+                            >
+                              {f.status.replace("_", " ")}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyStudentCredentials(detailStudent)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedCredStudentId === detailStudent.id ? "Copied!" : "Copy Credentials"}
+                  </button>
+                  <a
+                    href={inviteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    Share on WhatsApp
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => openEditStudentModal(detailStudent)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit Student
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
+            <h2 className="text-base font-extrabold text-[#0F172A]">
+              Confirm Delete
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Are you sure you want to delete{" "}
+              <strong className="text-[#0F172A]">{deleteTarget.name}</strong>? This action cannot be undone.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => void handleConfirmDelete()}
+                className="min-h-[42px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingItem ? "Deleting..." : "Confirm Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,190 @@
+"""Student & parent portal endpoints."""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from coachingdesk.api.deps import get_current_user, get_user_db_session
+from coachingdesk.api.routes.ai_papers import PracticeQuestionItem
+from coachingdesk.core.security import AuthenticatedUser
+from coachingdesk.db.operations_repo import ConflictError, NotFoundError, get_student_overview
+from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
+from coachingdesk.db.stage4_repo import submit_fee_payment_proof
+
+router = APIRouter(prefix="/v1/student", tags=["student"])
+
+
+class StudentAttendanceSummary(BaseModel):
+    total_classes: int
+    present_count: int
+    late_count: int
+    absent_count: int
+    percentage: int
+
+
+class StudentBatchItem(BaseModel):
+    id: str
+    institute_name: str
+    name: str
+    subject: str
+    schedule_text: str
+    teacher_name: str
+
+
+class StudentTestResultItem(BaseModel):
+    test_id: str
+    batch_id: str
+    batch_name: str
+    title: str
+    subject: str = ""
+    test_date: str
+    marks_obtained: float
+    max_marks: float
+    percentage: int
+    remarks: str
+
+
+class StudentMaterialItem(BaseModel):
+    id: str
+    batch_id: str
+    batch_name: str
+    title: str
+    material_type: str
+    description: str
+    resource_url: str
+    created_at: str
+
+
+class StudentPortalFeeItem(BaseModel):
+    id: str
+    institute_id: str
+    institute_name: str
+    institute_address: str = ""
+    upi_id: str
+    upi_payee_name: str
+    upi_qr_image_url: str = ""
+    fee_label: str
+    billing_month: str
+    amount: float
+    due_date: str
+    status: str
+    paid_at: str | None = None
+    payment_mode: str = ""
+    receipt_number: str = ""
+    utr_number: str = ""
+    payment_proof_url: str = ""
+    proof_submitted_at: str | None = None
+    batch_names: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class SubmitPaymentProofRequest(BaseModel):
+    utr_number: str = Field(default="", max_length=64)
+    payment_proof_url: str = Field(default="", max_length=1000)
+
+
+class SubmitPaymentProofResponse(BaseModel):
+    fee: StudentPortalFeeItem
+
+
+class StudentPracticePaperItem(BaseModel):
+    id: str
+    batch_id: str
+    batch_name: str
+    title: str
+    class_level: str
+    subject: str
+    topic: str
+    question_type: str
+    difficulty: str
+    total_marks: int
+    questions: list[PracticeQuestionItem]
+    generator_source: str
+    created_at: str
+
+
+class StudentNoticeItem(BaseModel):
+    id: str
+    batch_id: str | None = None
+    batch_name: str = "All Batches"
+    title: str
+    message: str
+    priority: str = "general"
+    created_by_name: str = ""
+    created_at: str
+
+
+class StudentOverviewResponse(BaseModel):
+    student_id: str | None = None
+    institute_id: str | None = None
+    institute_name: str = ""
+    student_name: str | None = None
+    phone_e164: str | None = None
+    roll_number: str = ""
+    course: str = ""
+    parent_name: str = ""
+    parent_phone_e164: str = ""
+    login_pin: str = ""
+    attendance_summary: StudentAttendanceSummary
+    batches: list[StudentBatchItem]
+    marks: list[StudentTestResultItem]
+    materials: list[StudentMaterialItem]
+    fees: list[StudentPortalFeeItem] = []
+    practice_papers: list[StudentPracticePaperItem] = []
+    notices: list[StudentNoticeItem] = []
+
+
+@router.get("/overview", response_model=StudentOverviewResponse)
+async def read_student_overview(
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_user_db_session)],
+) -> StudentOverviewResponse:
+    """Return attendance %, test marks, batches, and notes for the signed-in student."""
+    kwargs: dict[str, object] = {
+        "user_id": current_user.user_id,
+        "phone_e164": current_user.phone,
+    }
+    if current_user.institute_id is not None:
+        kwargs["institute_id"] = current_user.institute_id
+    if current_user.student_id is not None:
+        kwargs["student_id"] = current_user.student_id
+    data = await get_student_overview(session, **kwargs)  # type: ignore[arg-type]
+    return StudentOverviewResponse(**data)  # type: ignore[arg-type]
+
+
+@router.post("/fees/{fee_id}/proof", response_model=SubmitPaymentProofResponse)
+async def submit_student_fee_proof(
+    fee_id: UUID,
+    payload: SubmitPaymentProofRequest,
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_user_db_session)],
+) -> SubmitPaymentProofResponse:
+    """Submit a 12-digit UTR or screenshot URL for a student's fee."""
+    try:
+        proof_kwargs: dict[str, object] = {
+            "fee_id": fee_id,
+            "utr_number": payload.utr_number,
+            "payment_proof_url": payload.payment_proof_url,
+            "user_id": current_user.user_id,
+            "phone_e164": current_user.phone,
+            "is_public_link": False,
+        }
+        if current_user.institute_id is not None:
+            proof_kwargs["institute_id"] = current_user.institute_id
+        if current_user.student_id is not None:
+            proof_kwargs["student_id"] = current_user.student_id
+        fee_dict = await submit_fee_payment_proof(session, **proof_kwargs)  # type: ignore[arg-type]
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ProofValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    return SubmitPaymentProofResponse(fee=StudentPortalFeeItem(**fee_dict))

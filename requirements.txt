@@ -1,0 +1,2 @@
+# Root requirements for CoachingDesk (points to apps/api)
+-r apps/api/requirements.txt
