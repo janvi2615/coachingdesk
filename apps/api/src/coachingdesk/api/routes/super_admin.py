@@ -1,7 +1,7 @@
 """Protected Super-Admin platform-owner routes (/v1/super-admin)."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -12,6 +12,7 @@ from coachingdesk.api.deps import get_current_user, get_db_session
 from coachingdesk.core.security import AuthenticatedUser
 from coachingdesk.db.session import set_rls_context
 from coachingdesk.db.subscriptions_repo import (
+    approve_upi_payment_by_super_admin,
     extend_institute_trial,
     list_all_institutes_for_super_admin,
     list_all_payment_logs_for_super_admin,
@@ -52,12 +53,14 @@ class SuperAdminPaymentLogItem(BaseModel):
     status: str
     plan_code: str
     created_at: datetime
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
 
 
 class SuperAdminSummary(BaseModel):
     total_institutes: int
     trialing_count: int
     active_paid_count: int
+    pending_verification_count: int = 0
     expired_or_locked_count: int
     total_revenue_inr: float
 
@@ -70,6 +73,11 @@ class SuperAdminOverviewResponse(BaseModel):
 
 class ExtendTrialRequest(BaseModel):
     days: int = Field(default=30, ge=1, le=365)
+
+
+class ApproveUpiRequest(BaseModel):
+    payment_record_id: UUID | None = None
+    days: int | None = Field(default=None, ge=1, le=365)
 
 
 class InstituteActionResponse(BaseModel):
@@ -114,6 +122,9 @@ async def read_super_admin_overview(
 
     trialing_count = sum(1 for item in institutes if item.status == "trialing")
     active_paid_count = sum(1 for item in institutes if item.status == "active")
+    pending_verification_count = sum(
+        1 for item in institutes if item.status == "pending_verification"
+    )
     expired_or_locked_count = sum(1 for item in institutes if item.is_blocked)
     total_revenue_inr = round(
         sum(p.amount_inr for p in payment_logs if p.status == "paid"),
@@ -125,6 +136,7 @@ async def read_super_admin_overview(
             total_institutes=len(institutes),
             trialing_count=trialing_count,
             active_paid_count=active_paid_count,
+            pending_verification_count=pending_verification_count,
             expired_or_locked_count=expired_or_locked_count,
             total_revenue_inr=total_revenue_inr,
         ),
@@ -162,6 +174,7 @@ async def read_super_admin_overview(
                 status=log.status,
                 plan_code=log.plan_code,
                 created_at=log.created_at,
+                metadata_json=log.metadata_json,
             )
             for log in payment_logs
         ],
@@ -216,6 +229,38 @@ async def super_admin_unlock_institute(
 ) -> InstituteActionResponse:
     """Unlock an institute manually."""
     snap = await set_institute_lock(session, institute_id=institute_id, locked=False)
+    return InstituteActionResponse(
+        institute_id=snap.institute_id,
+        status=snap.status,
+        trial_ends_at=snap.trial_ends_at,
+        days_remaining=snap.days_remaining,
+        manual_lock=snap.manual_lock,
+        is_blocked=snap.is_blocked,
+    )
+
+
+@router.post("/institutes/{institute_id}/approve-upi", response_model=InstituteActionResponse)
+async def super_admin_approve_upi(
+    institute_id: UUID,
+    admin_user: Annotated[AuthenticatedUser, Depends(require_super_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ApproveUpiRequest | None = None,
+) -> InstituteActionResponse:
+    """Approve a pending UPI payment after manual bank verification and activate the institute."""
+    try:
+        snap = await approve_upi_payment_by_super_admin(
+            session,
+            institute_id=institute_id,
+            payment_record_id=payload.payment_record_id if payload else None,
+            days=payload.days if payload else None,
+            approved_by_email=(admin_user.email or "").strip(),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
     return InstituteActionResponse(
         institute_id=snap.institute_id,
         status=snap.status,

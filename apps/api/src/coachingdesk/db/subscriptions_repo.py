@@ -1,6 +1,6 @@
 """Database queries for SaaS 60-day trials, subscriptions, payment logs, and Super-Admin."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import math
@@ -26,7 +26,7 @@ TRIAL_DAYS = 60
 class SubscriptionSnapshot:
     institute_id: UUID
     plan_code: str
-    status: str  # trialing | active | expired | locked
+    status: str  # trialing | active | pending_verification | expired | locked
     trial_started_at: datetime
     trial_ends_at: datetime
     current_period_ends_at: datetime | None
@@ -49,6 +49,7 @@ class SubscriptionPaymentRecord:
     status: str
     plan_code: str
     created_at: datetime
+    metadata_json: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +112,21 @@ def compute_subscription_state(
             )
 
     trial_seconds = (sub.trial_ends_at - ref_now).total_seconds()
+    if sub.status == "pending_verification":
+        days_left = max(1, math.ceil(trial_seconds / 86400)) if trial_seconds > 0 else 0
+        return SubscriptionSnapshot(
+            institute_id=sub.institute_id,
+            plan_code=sub.plan_code,
+            status="pending_verification",
+            trial_started_at=sub.trial_started_at,
+            trial_ends_at=sub.trial_ends_at,
+            current_period_ends_at=sub.current_period_ends_at,
+            manual_lock=False,
+            days_remaining=days_left,
+            is_blocked=trial_seconds <= 0,
+            last_payment_id=sub.last_payment_id,
+        )
+
     if trial_seconds > 0:
         days_left = max(1, math.ceil(trial_seconds / 86400))
         return SubscriptionSnapshot(
@@ -201,6 +217,7 @@ async def list_institute_subscription_payments(
             status=pay.status,
             plan_code=pay.plan_code,
             created_at=pay.created_at,
+            metadata_json=pay.metadata_json or {},
         )
         for pay, inst_name in rows
     ]
@@ -247,7 +264,130 @@ async def create_subscription_payment_order(
         status=row.status,
         plan_code=row.plan_code,
         created_at=row.created_at,
+        metadata_json=row.metadata_json or {},
     )
+
+
+async def get_subscription_payment_order(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    order_id: str,
+) -> SubscriptionPayment | None:
+    """Fetch a subscription payment order belonging to the given institute."""
+    return (
+        await session.execute(
+            select(SubscriptionPayment).where(
+                SubscriptionPayment.institute_id == institute_id,
+                SubscriptionPayment.order_id == order_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def submit_upi_payment_proof(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    order_id: str,
+    utr_number: str,
+    amount_inr: float,
+    plan_code: str,
+    paid_by_user_id: UUID | None,
+    payment_proof_url: str = "",
+    note: str = "",
+) -> SubscriptionSnapshot:
+    """Record a UPI UTR/proof submission and mark the institute as pending_verification."""
+    now = datetime.now(UTC)
+    clean_utr = utr_number.strip().upper()
+
+    duplicate = (
+        await session.execute(
+            select(SubscriptionPayment).where(
+                SubscriptionPayment.payment_id == clean_utr,
+                SubscriptionPayment.status.in_(("paid", "pending_verification")),
+            )
+        )
+    ).scalar_one_or_none()
+    if duplicate is not None:
+        raise ValueError("This UTR / Transaction Reference ID has already been submitted.")
+
+    metadata: dict[str, Any] = {
+        "utr_number": clean_utr,
+        "payment_proof_url": payment_proof_url.strip(),
+        "note": note.strip(),
+        "submitted_at": now.isoformat(),
+    }
+
+    order_row = None
+    if order_id:
+        order_row = (
+            await session.execute(
+                select(SubscriptionPayment).where(
+                    SubscriptionPayment.institute_id == institute_id,
+                    SubscriptionPayment.order_id == order_id,
+                    SubscriptionPayment.status == "created",
+                )
+            )
+        ).scalar_one_or_none()
+
+    if order_row is not None:
+        order_row.provider = "upi"
+        order_row.payment_id = clean_utr
+        order_row.amount_inr = Decimal(str(amount_inr))
+        order_row.status = "pending_verification"
+        order_row.plan_code = plan_code
+        order_row.metadata_json = metadata
+    else:
+        session.add(
+            SubscriptionPayment(
+                id=uuid4(),
+                institute_id=institute_id,
+                provider="upi",
+                order_id=order_id or f"upi_cd_{uuid4().hex[:14]}",
+                payment_id=clean_utr,
+                amount_inr=Decimal(str(amount_inr)),
+                currency="INR",
+                status="pending_verification",
+                plan_code=plan_code,
+                paid_by_user_id=paid_by_user_id,
+                metadata_json=metadata,
+                created_at=now,
+            )
+        )
+
+    sub = (
+        await session.execute(
+            select(InstituteSubscription).where(InstituteSubscription.institute_id == institute_id)
+        )
+    ).scalar_one_or_none()
+
+    if sub is None:
+        sub = InstituteSubscription(
+            id=uuid4(),
+            institute_id=institute_id,
+            plan_code=plan_code,
+            status="pending_verification",
+            trial_started_at=now,
+            trial_ends_at=now,
+            current_period_ends_at=None,
+            manual_lock=False,
+            razorpay_customer_id="",
+            razorpay_subscription_id="",
+            last_payment_id=clean_utr,
+            notes="UPI payment proof submitted; awaiting Super-Admin verification",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(sub)
+    else:
+        sub.plan_code = plan_code
+        sub.status = "pending_verification"
+        sub.last_payment_id = clean_utr
+        sub.updated_at = now
+
+    await session.flush()
+    return compute_subscription_state(sub, now=now)
 
 
 async def activate_subscription_from_payment(
@@ -503,6 +643,7 @@ async def list_all_payment_logs_for_super_admin(
             status=pay.status,
             plan_code=pay.plan_code,
             created_at=pay.created_at,
+            metadata_json=pay.metadata_json or {},
         )
         for pay, inst_name in rows
     ]
@@ -595,6 +736,80 @@ async def set_institute_lock(
                 sub.status = "trialing"
             else:
                 sub.status = "expired"
+        sub.updated_at = now
+
+    await session.flush()
+    return compute_subscription_state(sub, now=now)
+
+
+async def approve_upi_payment_by_super_admin(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    payment_record_id: UUID | None = None,
+    days: int | None = None,
+    approved_by_email: str = "",
+) -> SubscriptionSnapshot:
+    """Approve a pending UPI payment after manual bank verification and activate the institute."""
+    now = datetime.now(UTC)
+
+    stmt = select(SubscriptionPayment).where(
+        SubscriptionPayment.institute_id == institute_id,
+        SubscriptionPayment.status == "pending_verification",
+    )
+    if payment_record_id is not None:
+        stmt = stmt.where(SubscriptionPayment.id == payment_record_id)
+    stmt = stmt.order_by(SubscriptionPayment.created_at.desc()).limit(1)
+
+    payment = (await session.execute(stmt)).scalar_one_or_none()
+    if payment is None:
+        raise ValueError("No pending UPI payment found for this institute.")
+
+    plan_code = payment.plan_code or "pro_monthly"
+    duration_days = days if days is not None else (365 if "yearly" in plan_code else 30)
+
+    payment.status = "paid"
+    meta = dict(payment.metadata_json or {})
+    meta["approved_by_email"] = approved_by_email
+    meta["approved_at"] = now.isoformat()
+    payment.metadata_json = meta
+
+    sub = (
+        await session.execute(
+            select(InstituteSubscription).where(InstituteSubscription.institute_id == institute_id)
+        )
+    ).scalar_one_or_none()
+
+    if sub is None:
+        sub = InstituteSubscription(
+            id=uuid4(),
+            institute_id=institute_id,
+            plan_code=plan_code,
+            status="active",
+            trial_started_at=now,
+            trial_ends_at=now + timedelta(days=TRIAL_DAYS),
+            current_period_ends_at=now + timedelta(days=duration_days),
+            manual_lock=False,
+            razorpay_customer_id="",
+            razorpay_subscription_id="",
+            last_payment_id=payment.payment_id,
+            notes=f"UPI approved by {approved_by_email}",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(sub)
+    else:
+        base_end = (
+            sub.current_period_ends_at
+            if sub.current_period_ends_at and sub.current_period_ends_at > now
+            else now
+        )
+        sub.plan_code = plan_code
+        sub.status = "active"
+        sub.manual_lock = False
+        sub.current_period_ends_at = base_end + timedelta(days=duration_days)
+        sub.last_payment_id = payment.payment_id
+        sub.notes = f"UPI approved by {approved_by_email}"
         sub.updated_at = now
 
     await session.flush()

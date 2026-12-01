@@ -625,7 +625,12 @@ export interface ApiErrorPayload {
 }
 
 export type SubscriptionPlanCode = "pro_monthly" | "pro_yearly";
-export type SubscriptionStatus = "trialing" | "active" | "expired" | "locked";
+export type SubscriptionStatus =
+  | "trialing"
+  | "active"
+  | "pending_verification"
+  | "expired"
+  | "locked";
 
 export interface SubscriptionPaymentItem {
   id: string;
@@ -699,6 +704,7 @@ export interface SuperAdminPaymentLogItem {
   status: string;
   plan_code: string;
   created_at: string;
+  metadata_json?: Record<string, unknown>;
 }
 
 export interface SuperAdminOverviewResponse {
@@ -706,6 +712,7 @@ export interface SuperAdminOverviewResponse {
     total_institutes: number;
     trialing_count: number;
     active_paid_count: number;
+    pending_verification_count?: number;
     expired_or_locked_count: number;
     total_revenue_inr: number;
   };

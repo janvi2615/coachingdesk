@@ -69,13 +69,32 @@ export async function verifySubscriptionPayment(
   instituteId: string,
   payload: {
     plan_code: SubscriptionPlanCode;
-    provider: "razorpay" | "upi";
+    provider: "razorpay";
     order_id: string;
     payment_id: string;
-    razorpay_signature?: string;
+    razorpay_signature: string;
   },
 ): Promise<SubscriptionStatusResponse> {
   const response = await fetch(`${getApiBaseUrl()}/v1/subscription/verify-payment`, {
+    method: "POST",
+    headers: authHeaders(accessToken, instituteId),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<SubscriptionStatusResponse>(response);
+}
+
+export async function submitUpiPaymentProof(
+  accessToken: string,
+  instituteId: string,
+  payload: {
+    plan_code: SubscriptionPlanCode;
+    order_id: string;
+    utr_number: string;
+    payment_proof_url?: string;
+    note?: string;
+  },
+): Promise<SubscriptionStatusResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/v1/subscription/upi-proof`, {
     method: "POST",
     headers: authHeaders(accessToken, instituteId),
     body: JSON.stringify(payload),
@@ -132,6 +151,22 @@ export async function superAdminUnlockInstitute(
     {
       method: "POST",
       headers: authHeaders(accessToken),
+    },
+  );
+  return parseJsonOrThrow<InstituteActionResponse>(response);
+}
+
+export async function superAdminApproveUpi(
+  accessToken: string,
+  instituteId: string,
+  payload?: { payment_record_id?: string; days?: number },
+): Promise<InstituteActionResponse> {
+  const response = await fetch(
+    `${getApiBaseUrl()}/v1/super-admin/institutes/${encodeURIComponent(instituteId)}/approve-upi`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify(payload ?? {}),
     },
   );
   return parseJsonOrThrow<InstituteActionResponse>(response);

@@ -48,7 +48,7 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     expect(res.studentTests).toHaveLength(2);
   });
 
-  it("renders Owner Paywall with Razorpay/UPI checkout when trial ended", async () => {
+  it("hides Razorpay button when razorpay_key_id is empty and shows UPI checkout", async () => {
     const expiredSub: SubscriptionStatusResponse = {
       institute_id: "inst-1",
       plan_code: "trial_60d",
@@ -81,8 +81,74 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     expect(
       screen.getByText("Your 2-Month Free Trial Has Ended — Subscribe to Continue"),
     ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Pay via Razorpay/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pay via UPI/i })).toBeInTheDocument();
+  });
+
+  it("shows Razorpay button when razorpay_key_id is configured and shows pending_verification banner", () => {
+    const configuredSub: SubscriptionStatusResponse = {
+      institute_id: "inst-1",
+      plan_code: "trial_60d",
+      status: "expired",
+      trial_started_at: "2026-09-01T00:00:00Z",
+      trial_ends_at: "2026-10-31T00:00:00Z",
+      current_period_ends_at: null,
+      manual_lock: false,
+      days_remaining: 0,
+      is_blocked: true,
+      monthly_price_inr: 499,
+      yearly_price_inr: 4999,
+      platform_upi_id: "coachingdesk@upi",
+      razorpay_key_id: "rzp_live_123",
+      payments: [],
+    };
+
+    const { rerender } = render(
+      <OwnerPaywallScreen
+        instituteId="inst-1"
+        instituteName="Apex Science Academy"
+        accessToken="tok"
+        subscription={configuredSub}
+        onUnlocked={vi.fn()}
+        onRefreshStatus={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
     expect(screen.getByRole("button", { name: /Pay via Razorpay/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Pay via UPI/i })).toBeInTheDocument();
+
+    rerender(
+      <OwnerPaywallScreen
+        instituteId="inst-1"
+        instituteName="Apex Science Academy"
+        accessToken="tok"
+        subscription={{
+          ...configuredSub,
+          status: "pending_verification",
+          payments: [
+            {
+              id: "p1",
+              provider: "upi",
+              order_id: "upi_cd_1",
+              payment_id: "432198765432",
+              amount_inr: 499,
+              currency: "INR",
+              status: "pending_verification",
+              plan_code: "pro_monthly",
+              created_at: "2026-12-01T00:00:00Z",
+            },
+          ],
+        }}
+        onUnlocked={vi.fn()}
+        onRefreshStatus={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Payment Under Verification")).toBeInTheDocument();
+    expect(screen.getByText("432198765432")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh Status/i })).toBeInTheDocument();
   });
 
   it("renders neutral maintenance screen for Teachers and Students without billing text", () => {

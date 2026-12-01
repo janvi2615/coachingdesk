@@ -91,6 +91,26 @@ def test_compute_subscription_state_trial_expired_active_and_locked() -> None:
     assert snap_locked.status == "locked"
     assert snap_locked.is_blocked is True
 
+    pending_sub = InstituteSubscription(
+        id=uuid4(),
+        institute_id=inst_id,
+        plan_code="pro_monthly",
+        status="pending_verification",
+        trial_started_at=now - timedelta(days=61),
+        trial_ends_at=now - timedelta(days=1),
+        current_period_ends_at=None,
+        manual_lock=False,
+        razorpay_customer_id="",
+        razorpay_subscription_id="",
+        last_payment_id="432198765432",
+        notes="",
+        created_at=now,
+        updated_at=now,
+    )
+    snap_pending = compute_subscription_state(pending_sub, now=now)
+    assert snap_pending.status == "pending_verification"
+    assert snap_pending.is_blocked is True
+
 
 def test_razorpay_webhook_verifies_signature_and_unlocks(monkeypatch) -> None:  # noqa: ANN001
     inst_id = uuid4()
@@ -264,3 +284,240 @@ def test_super_admin_access_and_controls(monkeypatch) -> None:  # noqa: ANN001
     )
     assert res_extend.status_code == 200
     assert res_extend.json()["days_remaining"] == 90
+
+
+def test_production_billing_rejects_unconfigured_or_unverified_payments(monkeypatch) -> None:  # noqa: ANN001
+    owner_id = uuid4()
+    inst_id = uuid4()
+    now = datetime.now(UTC)
+
+    settings = Settings(
+        _env_file=None,
+        supabase_url=TEST_SUPABASE_URL,
+        supabase_jwt_secret=TEST_SECRET,
+        platform_upi_id="platform@upi",
+        subscription_monthly_price_inr=499,
+    )
+    app = create_app(settings)
+
+    async def _override_db():  # noqa: ANN202
+        yield _StubSession()
+
+    app.dependency_overrides[get_db_session] = _override_db
+
+    async def _fake_membership(session, *, user_id, institute_id):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            institute_id=institute_id,
+            institute_name="Apex Academy",
+            institute_slug="apex-academy",
+            role="owner",
+        )
+
+    async def _fake_upi_proof(session, **kwargs):  # noqa: ANN001, ANN202
+        return SubscriptionSnapshot(
+            institute_id=kwargs["institute_id"],
+            plan_code=kwargs["plan_code"],
+            status="pending_verification",
+            trial_started_at=now - timedelta(days=65),
+            trial_ends_at=now - timedelta(days=5),
+            current_period_ends_at=None,
+            manual_lock=False,
+            days_remaining=0,
+            is_blocked=True,
+            last_payment_id=kwargs["utr_number"],
+        )
+
+    async def _fake_list_payments(session, institute_id):  # noqa: ANN001, ANN202
+        return []
+
+    monkeypatch.setattr("coachingdesk.api.deps.get_active_membership", _fake_membership)
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.submit_upi_payment_proof",
+        _fake_upi_proof,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.list_institute_subscription_payments",
+        _fake_list_payments,
+    )
+
+    client = TestClient(app)
+    owner_tok = _issue_token(owner_id, "owner@apex.in")
+    headers = {"Authorization": f"Bearer {owner_tok}", "X-Institute-Id": str(inst_id)}
+
+    # Webhook must reject when secret is not configured
+    wh_res = client.post("/v1/webhooks/razorpay", content=b"{}")
+    assert wh_res.status_code == 503
+
+    # Razorpay checkout must fail cleanly when keys are not configured
+    rzp_res = client.post(
+        "/v1/subscription/checkout",
+        json={"plan_code": "pro_monthly", "provider": "razorpay"},
+        headers=headers,
+    )
+    assert rzp_res.status_code == 503
+
+    # verify-payment must reject provider="upi"
+    bad_verify = client.post(
+        "/v1/subscription/verify-payment",
+        json={
+            "plan_code": "pro_monthly",
+            "provider": "upi",
+            "order_id": "ord_1",
+            "payment_id": "432198765432",
+            "razorpay_signature": "a" * 32,
+        },
+        headers=headers,
+    )
+    assert bad_verify.status_code == 422
+
+    # UPI proof submission keeps status as pending_verification (is_blocked=True)
+    upi_res = client.post(
+        "/v1/subscription/upi-proof",
+        json={
+            "plan_code": "pro_monthly",
+            "order_id": "upi_cd_123",
+            "utr_number": "432198765432",
+            "note": "Paid via GPay",
+        },
+        headers=headers,
+    )
+    assert upi_res.status_code == 200
+    assert upi_res.json()["status"] == "pending_verification"
+    assert upi_res.json()["is_blocked"] is True
+
+
+def test_razorpay_hmac_verification_and_super_admin_upi_approval(monkeypatch) -> None:  # noqa: ANN001
+    owner_id = uuid4()
+    admin_id = uuid4()
+    inst_id = uuid4()
+    now = datetime.now(UTC)
+
+    settings = Settings(
+        _env_file=None,
+        supabase_url=TEST_SUPABASE_URL,
+        supabase_jwt_secret=TEST_SECRET,
+        razorpay_key_id="rzp_test_key_123",
+        razorpay_key_secret="rzp_test_secret_abc",
+        super_admin_emails="founder@coachingdesk.in",
+    )
+    app = create_app(settings)
+
+    async def _override_db():  # noqa: ANN202
+        yield _StubSession()
+
+    app.dependency_overrides[get_db_session] = _override_db
+
+    async def _fake_membership(session, *, user_id, institute_id):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            institute_id=institute_id,
+            institute_name="Apex Academy",
+            institute_slug="apex-academy",
+            role="owner",
+        )
+
+    async def _fake_get_order(session, *, institute_id, order_id):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            institute_id=institute_id,
+            order_id=order_id,
+            provider="razorpay",
+            plan_code="pro_monthly",
+        )
+
+    async def _fake_activate(session, **kwargs):  # noqa: ANN001, ANN202
+        return SubscriptionSnapshot(
+            institute_id=kwargs["institute_id"],
+            plan_code=kwargs["plan_code"],
+            status="active",
+            trial_started_at=now - timedelta(days=65),
+            trial_ends_at=now - timedelta(days=5),
+            current_period_ends_at=now + timedelta(days=30),
+            manual_lock=False,
+            days_remaining=30,
+            is_blocked=False,
+            last_payment_id=kwargs["payment_id"],
+        )
+
+    async def _fake_list_payments(session, institute_id):  # noqa: ANN001, ANN202
+        return []
+
+    async def _fake_approve_upi(session, **kwargs):  # noqa: ANN001, ANN202
+        return SubscriptionSnapshot(
+            institute_id=kwargs["institute_id"],
+            plan_code="pro_monthly",
+            status="active",
+            trial_started_at=now - timedelta(days=65),
+            trial_ends_at=now - timedelta(days=5),
+            current_period_ends_at=now + timedelta(days=30),
+            manual_lock=False,
+            days_remaining=30,
+            is_blocked=False,
+            last_payment_id="432198765432",
+        )
+
+    monkeypatch.setattr("coachingdesk.api.deps.get_active_membership", _fake_membership)
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.get_subscription_payment_order",
+        _fake_get_order,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.activate_subscription_from_payment",
+        _fake_activate,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.list_institute_subscription_payments",
+        _fake_list_payments,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.super_admin.approve_upi_payment_by_super_admin",
+        _fake_approve_upi,
+    )
+
+    client = TestClient(app)
+    owner_tok = _issue_token(owner_id, "owner@apex.in")
+    headers = {"Authorization": f"Bearer {owner_tok}", "X-Institute-Id": str(inst_id)}
+
+    # Invalid HMAC signature must be rejected
+    bad_sig = client.post(
+        "/v1/subscription/verify-payment",
+        json={
+            "plan_code": "pro_monthly",
+            "provider": "razorpay",
+            "order_id": "order_real_123",
+            "payment_id": "pay_real_456",
+            "razorpay_signature": "0" * 64,
+        },
+        headers=headers,
+    )
+    assert bad_sig.status_code == 400
+
+    # Valid HMAC-SHA256 signature unlocks the institute
+    valid_sig = hmac.new(
+        b"rzp_test_secret_abc",
+        b"order_real_123|pay_real_456",
+        hashlib.sha256,
+    ).hexdigest()
+    ok_sig = client.post(
+        "/v1/subscription/verify-payment",
+        json={
+            "plan_code": "pro_monthly",
+            "provider": "razorpay",
+            "order_id": "order_real_123",
+            "payment_id": "pay_real_456",
+            "razorpay_signature": valid_sig,
+        },
+        headers=headers,
+    )
+    assert ok_sig.status_code == 200
+    assert ok_sig.json()["status"] == "active"
+    assert ok_sig.json()["is_blocked"] is False
+
+    # Super-Admin approves UPI payment
+    admin_tok = _issue_token(admin_id, "founder@coachingdesk.in")
+    approve_res = client.post(
+        f"/v1/super-admin/institutes/{inst_id}/approve-upi",
+        json={},
+        headers={"Authorization": f"Bearer {admin_tok}"},
+    )
+    assert approve_res.status_code == 200
+    assert approve_res.json()["status"] == "active"
+    assert approve_res.json()["is_blocked"] is False
