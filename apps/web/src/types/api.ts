@@ -609,11 +609,19 @@ export interface StudentPracticePaperItem extends PublishedPaperItem {
   server_now?: string | null;
 }
 
+export interface ApiErrorDetail {
+  type?: string;
+  loc?: string[];
+  msg?: string;
+}
+
 export interface ApiErrorPayload {
   error?: {
     code?: string;
     message?: string;
+    details?: ApiErrorDetail[];
   };
+  detail?: string;
 }
 
 export type SubscriptionPlanCode = "pro_monthly" | "pro_yearly";

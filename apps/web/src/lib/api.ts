@@ -107,8 +107,18 @@ async function requestJson<T>(path: string, options: RequestOptions): Promise<T>
   if (!response.ok) {
     const errorPayload = parsed as ApiErrorPayload | null;
     const code = errorPayload?.error?.code ?? "http_error";
+    const firstDetail = errorPayload?.error?.details?.[0];
+    const detailField = firstDetail?.loc?.slice(-1)[0];
+    const detailMessage = firstDetail?.msg
+      ? detailField && detailField !== "body"
+        ? `${detailField.replace(/_/g, " ")}: ${firstDetail.msg}`
+        : firstDetail.msg
+      : null;
+    const baseMessage = errorPayload?.error?.message ?? errorPayload?.detail;
     const message =
-      errorPayload?.error?.message ?? `Request failed (${response.status}). Please try again.`;
+      baseMessage === "Invalid request" && detailMessage
+        ? detailMessage
+        : (baseMessage ?? detailMessage ?? `Request failed (${response.status}). Please try again.`);
     throw new ApiRequestError(response.status, code, message);
   }
 

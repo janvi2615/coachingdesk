@@ -204,6 +204,7 @@ export function OwnerDashboard({
   const [loadingBatchDetail, setLoadingBatchDetail] = useState<boolean>(false);
 
   // Student form state (create & edit) & Student Details modal state
+  const [modalError, setModalError] = useState<string | null>(null);
   const [detailStudent, setDetailStudent] = useState<StudentItem | null>(null);
   const [generatingProgressCardId, setGeneratingProgressCardId] = useState<string | null>(null);
   const [copiedCredStudentId, setCopiedCredStudentId] = useState<string | null>(null);
@@ -652,6 +653,7 @@ export function OwnerDashboard({
 
   function openStudentModal(preselectedBatchId?: string) {
     setError(null);
+    setModalError(null);
     setEditingStudent(null);
     setStuName("");
     setStuPhone("");
@@ -712,6 +714,7 @@ export function OwnerDashboard({
 
   function openEditStudentModal(student: StudentItem) {
     setError(null);
+    setModalError(null);
     setDetailStudent(null);
     setEditingStudent(student);
     setStuName(student.full_name);
@@ -895,36 +898,57 @@ export function OwnerDashboard({
 
   async function handleSaveStudentSubmit(event: React.FormEvent) {
     event.preventDefault();
-    setSubmitting(true);
     setError(null);
+    setModalError(null);
     const formattedName = formatProperName(stuName);
     const formattedParentName = formatProperName(stuParentName);
+    const trimmedPhone = stuPhone.trim();
+    const trimmedParentPhone = stuParentPhone.trim();
+    const trimmedRoll = stuRoll.trim();
+    const trimmedCourse = stuCourse.trim();
+    const trimmedFee = stuMonthlyFee.trim();
+
+    if (formattedName.length < 2) {
+      setModalError("Please enter the student's full name (at least 2 characters).");
+      return;
+    }
+    if (trimmedPhone.replace(/\D/g, "").length < 8) {
+      setModalError("Please enter a valid student mobile number (at least 8 digits).");
+      return;
+    }
+    const parsedStudentFee = trimmedFee ? Number(trimmedFee) : null;
+    if (
+      parsedStudentFee !== null &&
+      (!Number.isFinite(parsedStudentFee) || parsedStudentFee < 0 || parsedStudentFee > 500000)
+    ) {
+      setModalError("Monthly fee must be a valid amount between ₹0 and ₹5,00,000.");
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const parsedStudentFee = stuMonthlyFee.trim() ? Number(stuMonthlyFee.trim()) : null;
-      const validStudentFee =
-        parsedStudentFee !== null && !Number.isNaN(parsedStudentFee) ? parsedStudentFee : null;
       if (editingStudent) {
         await updateStudent(session, editingStudent.id, {
           full_name: formattedName,
-          phone: stuPhone,
+          phone: trimmedPhone,
           parent_name: formattedParentName,
-          parent_phone: stuParentPhone,
-          roll_number: stuRoll,
-          course: stuCourse,
-          monthly_fee: validStudentFee,
-          clear_monthly_fee: validStudentFee === null,
+          parent_phone: trimmedParentPhone,
+          roll_number: trimmedRoll,
+          course: trimmedCourse,
+          monthly_fee: parsedStudentFee,
+          clear_monthly_fee: parsedStudentFee === null,
           batch_ids: stuEditBatchIds,
         });
         setActionBanner(`Updated details for ${formattedName}.`);
       } else {
         const created = await createStudent(session, {
           full_name: formattedName,
-          phone: stuPhone,
+          phone: trimmedPhone,
           parent_name: formattedParentName,
-          parent_phone: stuParentPhone,
-          roll_number: stuRoll,
-          course: stuCourse,
-          monthly_fee: validStudentFee,
+          parent_phone: trimmedParentPhone,
+          roll_number: trimmedRoll,
+          course: trimmedCourse,
+          monthly_fee: parsedStudentFee,
           batch_id: stuBatchId || null,
         });
         const msg = buildStudentInviteMessage({
@@ -949,11 +973,12 @@ export function OwnerDashboard({
       setStuParentName("");
       setStuParentPhone("");
       setStuEditBatchIds([]);
+      setModalError(null);
       setActiveModal(null);
       setActiveTab("students");
       await loadAll();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof Error
           ? err.message
           : editingStudent
@@ -3608,6 +3633,7 @@ export function OwnerDashboard({
               <button
                 type="button"
                 onClick={() => {
+                  setModalError(null);
                   setActiveModal(null);
                   setEditingBatch(null);
                   setEditingStudent(null);
@@ -3702,7 +3728,7 @@ export function OwnerDashboard({
             )}
 
             {activeModal === "student" && (
-              <form onSubmit={(e) => void handleSaveStudentSubmit(e)} className="mt-4 space-y-3.5">
+              <form noValidate onSubmit={(e) => void handleSaveStudentSubmit(e)} className="mt-4 space-y-3.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   Student Full Name
                   <input
@@ -3868,6 +3894,16 @@ export function OwnerDashboard({
                   <p className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
                     A 4-digit Login PIN will be generated automatically when you save.
                   </p>
+                )}
+
+                {modalError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                    <span>{modalError}</span>
+                  </div>
                 )}
 
                 <button
