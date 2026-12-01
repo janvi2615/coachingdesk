@@ -27,6 +27,14 @@ class InstituteContext(BaseModel):
     institute_name: str
     institute_slug: str
     role: RoleName
+    teacher_mode: bool = False
+
+    @property
+    def teacher_filter_user_id(self) -> UUID | None:
+        """Return the active user's ID when strict teacher batch isolation applies."""
+        if self.role == "faculty" or self.teacher_mode:
+            return self.user.user_id
+        return None
 
 
 def get_current_user(
@@ -83,6 +91,7 @@ async def get_institute_context(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     x_institute_id: Annotated[str | None, Header(alias="X-Institute-Id")] = None,
+    x_teacher_mode: Annotated[str | None, Header(alias="X-Teacher-Mode")] = None,
 ) -> InstituteContext:
     """Verify the X-Institute-Id header, confirm active membership, and set RLS context."""
     if current_user.role == "student":
@@ -123,12 +132,18 @@ async def get_institute_context(
         user_email=current_user.email,
         user_phone=current_user.phone,
     )
+    requested_teacher_mode = (x_teacher_mode or "").strip().lower() == "true"
+    effective_teacher_mode = membership.role == "faculty" or (
+        membership.role in ("owner", "admin") and requested_teacher_mode
+    )
+
     return InstituteContext(
         user=current_user,
         institute_id=membership.institute_id,
         institute_name=membership.institute_name,
         institute_slug=membership.institute_slug,
         role=membership.role,  # type: ignore[arg-type]
+        teacher_mode=effective_teacher_mode,
     )
 
 

@@ -49,7 +49,7 @@ class CreateNoticeRequest(BaseModel):
     def clean_text(cls, value: str) -> str:
         cleaned = value.strip()
         if len(cleaned) < 2:
-            raise ValueError("Kam se kam 2 letters likhein")
+            raise ValueError("Must be at least 2 characters long")
         return cleaned
 
 
@@ -81,7 +81,15 @@ async def get_notices(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> NoticesListResponse:
     """List active notices for the selected institute."""
-    records = await list_institute_notices(session, institute_id=ctx.institute_id)
+    teacher_uid = ctx.teacher_filter_user_id
+    if teacher_uid is not None:
+        records = await list_institute_notices(
+            session,
+            institute_id=ctx.institute_id,
+            teacher_user_id=teacher_uid,
+        )
+    else:
+        records = await list_institute_notices(session, institute_id=ctx.institute_id)
     return NoticesListResponse(notices=[_to_notice_item(r) for r in records])
 
 
@@ -100,6 +108,10 @@ async def post_notice(
 ) -> CreateNoticeResponse:
     """Publish a notice to all batches or a specific batch in this institute."""
     creator_name = ctx.user.email or ctx.user.phone or ctx.role.title()
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         record = await create_notice(
             session,
@@ -110,6 +122,7 @@ async def post_notice(
             title=payload.title,
             message=payload.message,
             priority=payload.priority,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -126,8 +139,17 @@ async def remove_notice(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> Response:
     """Deactivate a notice belonging to this institute."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
-        await delete_notice(session, institute_id=ctx.institute_id, notice_id=notice_id)
+        await delete_notice(
+            session,
+            institute_id=ctx.institute_id,
+            notice_id=notice_id,
+            **kwargs,  # type: ignore[arg-type]
+        )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

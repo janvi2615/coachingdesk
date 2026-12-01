@@ -19,6 +19,7 @@ import type {
   PublicFeePaymentResponse,
   PublicInviteContextResponse,
   PublishedPaperItem,
+  PublishPaperPayload,
   SaveAttendancePayload,
   StaffMemberItem,
   StudentFeeItem,
@@ -57,6 +58,7 @@ import {
   apiGetBatchAttendance,
   apiGetPublicFeeDetails,
   apiGetPublicInviteContext,
+  apiListAcademicHistory,
   apiListBatchAiPapers,
   apiListBatches,
   apiListBatchMaterials,
@@ -65,11 +67,13 @@ import {
   apiListNotices,
   apiListStaff,
   apiListStudents,
+  apiPromoteBatch,
   apiPublishBatchAiPaper,
   apiSaveBatchAttendance,
   apiSaveFeeSettings,
   apiSubmitPublicFeeProof,
   apiSubmitStudentFeeProof,
+  apiToggleAiPaperAnswerKey,
   apiUpdateFeeStatus,
   apiUpdateStaff,
   apiUpdateStudent,
@@ -78,11 +82,12 @@ import {
 export interface OperationsSession {
   accessToken: string | null;
   instituteId: string;
+  teacherMode?: boolean;
 }
 
 function requireToken(session: OperationsSession): string {
   if (!session.accessToken) {
-    throw new Error("Session expire ho gaya hai. Dobara login karein.");
+    throw new Error("Your session has expired. Please sign in again.");
   }
   return session.accessToken;
 }
@@ -121,7 +126,11 @@ export async function getPublicInviteContext(
 }
 
 export async function listBatches(session: OperationsSession): Promise<BatchItem[]> {
-  const res = await apiListBatches(requireToken(session), session.instituteId);
+  const res = await apiListBatches(
+    requireToken(session),
+    session.instituteId,
+    Boolean(session.teacherMode),
+  );
   return res.batches ?? [];
 }
 
@@ -164,8 +173,25 @@ export async function deleteBatch(session: OperationsSession, batchId: string): 
   await apiDeleteBatch(requireToken(session), session.instituteId, batchId);
 }
 
+export async function promoteBatch(
+  session: OperationsSession,
+  batchId: string,
+  payload: import("../types/api").PromoteBatchPayload,
+) {
+  return apiPromoteBatch(requireToken(session), session.instituteId, batchId, payload);
+}
+
+export async function listAcademicHistory(session: OperationsSession) {
+  const res = await apiListAcademicHistory(requireToken(session), session.instituteId);
+  return res.history ?? [];
+}
+
 export async function listStudents(session: OperationsSession): Promise<StudentItem[]> {
-  const res = await apiListStudents(requireToken(session), session.instituteId);
+  const res = await apiListStudents(
+    requireToken(session),
+    session.instituteId,
+    Boolean(session.teacherMode),
+  );
   return res.students ?? [];
 }
 
@@ -208,7 +234,13 @@ export async function getBatchAttendance(
   batchId: string,
   dateStr: string,
 ): Promise<BatchAttendanceResponse> {
-  return apiGetBatchAttendance(requireToken(session), session.instituteId, batchId, dateStr);
+  return apiGetBatchAttendance(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    dateStr,
+    Boolean(session.teacherMode),
+  );
 }
 
 export async function saveBatchAttendance(
@@ -216,14 +248,25 @@ export async function saveBatchAttendance(
   batchId: string,
   payload: SaveAttendancePayload,
 ): Promise<BatchAttendanceResponse> {
-  return apiSaveBatchAttendance(requireToken(session), session.instituteId, batchId, payload);
+  return apiSaveBatchAttendance(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    payload,
+    Boolean(session.teacherMode),
+  );
 }
 
 export async function listBatchTests(
   session: OperationsSession,
   batchId: string,
 ): Promise<TestItem[]> {
-  const res = await apiListBatchTests(requireToken(session), session.instituteId, batchId);
+  const res = await apiListBatchTests(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    Boolean(session.teacherMode),
+  );
   return res.tests ?? [];
 }
 
@@ -232,7 +275,13 @@ export async function createBatchTest(
   batchId: string,
   payload: CreateTestPayload,
 ): Promise<TestItem> {
-  const res = await apiCreateBatchTest(requireToken(session), session.instituteId, batchId, payload);
+  const res = await apiCreateBatchTest(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    payload,
+    Boolean(session.teacherMode),
+  );
   return res.test;
 }
 
@@ -240,7 +289,12 @@ export async function listBatchMaterials(
   session: OperationsSession,
   batchId: string,
 ): Promise<StudyMaterialItem[]> {
-  const res = await apiListBatchMaterials(requireToken(session), session.instituteId, batchId);
+  const res = await apiListBatchMaterials(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    Boolean(session.teacherMode),
+  );
   return res.materials ?? [];
 }
 
@@ -254,6 +308,7 @@ export async function createBatchMaterial(
     session.instituteId,
     batchId,
     payload,
+    Boolean(session.teacherMode),
   );
   return res.material;
 }
@@ -262,14 +317,19 @@ export async function deleteMaterial(
   session: OperationsSession,
   materialId: string,
 ): Promise<void> {
-  await apiDeleteMaterial(requireToken(session), session.instituteId, materialId);
+  await apiDeleteMaterial(
+    requireToken(session),
+    session.instituteId,
+    materialId,
+    Boolean(session.teacherMode),
+  );
 }
 
 export async function fetchStudentOverview(params: {
   accessToken: string | null;
 }): Promise<StudentOverviewResponse> {
   if (!params.accessToken) {
-    throw new Error("Session expire ho gaya hai. Dobara login karein.");
+    throw new Error("Your session has expired. Please sign in again.");
   }
   return apiFetchStudentOverview(params.accessToken);
 }
@@ -280,7 +340,7 @@ export async function submitStudentFeeProof(params: {
   payload: SubmitPaymentProofPayload;
 }): Promise<StudentPortalFeeItem> {
   if (!params.accessToken) {
-    throw new Error("Session expire ho gaya hai. Dobara login karein.");
+    throw new Error("Your session has expired. Please sign in again.");
   }
   const res = await apiSubmitStudentFeeProof(params.accessToken, params.feeId, params.payload);
   return res.fee;
@@ -373,7 +433,12 @@ export async function generateAiPaper(
   session: OperationsSession,
   payload: GeneratePaperPayload,
 ): Promise<GeneratedPaperItem> {
-  const res = await apiGenerateAiPaper(requireToken(session), session.instituteId, payload);
+  const res = await apiGenerateAiPaper(
+    requireToken(session),
+    session.instituteId,
+    payload,
+    Boolean(session.teacherMode),
+  );
   return res.paper;
 }
 
@@ -381,30 +446,60 @@ export async function listBatchAiPapers(
   session: OperationsSession,
   batchId: string,
 ): Promise<PublishedPaperItem[]> {
-  const res = await apiListBatchAiPapers(requireToken(session), session.instituteId, batchId);
+  const res = await apiListBatchAiPapers(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    Boolean(session.teacherMode),
+  );
   return res.papers ?? [];
 }
 
 export async function publishBatchAiPaper(
   session: OperationsSession,
   batchId: string,
-  payload: GeneratedPaperItem,
+  payload: PublishPaperPayload,
 ): Promise<PublishedPaperItem> {
   const res = await apiPublishBatchAiPaper(
     requireToken(session),
     session.instituteId,
     batchId,
     payload,
+    Boolean(session.teacherMode),
+  );
+  return res.paper;
+}
+
+export async function releaseAiPaperAnswerKey(
+  session: OperationsSession,
+  paperId: string,
+  released = true,
+): Promise<PublishedPaperItem> {
+  const res = await apiToggleAiPaperAnswerKey(
+    requireToken(session),
+    session.instituteId,
+    paperId,
+    released,
+    Boolean(session.teacherMode),
   );
   return res.paper;
 }
 
 export async function deleteAiPaper(session: OperationsSession, paperId: string): Promise<void> {
-  await apiDeleteAiPaper(requireToken(session), session.instituteId, paperId);
+  await apiDeleteAiPaper(
+    requireToken(session),
+    session.instituteId,
+    paperId,
+    Boolean(session.teacherMode),
+  );
 }
 
 export async function listNotices(session: OperationsSession): Promise<NoticeItem[]> {
-  const res = await apiListNotices(requireToken(session), session.instituteId);
+  const res = await apiListNotices(
+    requireToken(session),
+    session.instituteId,
+    Boolean(session.teacherMode),
+  );
   return res.notices ?? [];
 }
 
@@ -412,10 +507,20 @@ export async function createNotice(
   session: OperationsSession,
   payload: CreateNoticePayload,
 ): Promise<NoticeItem> {
-  const res = await apiCreateNotice(requireToken(session), session.instituteId, payload);
+  const res = await apiCreateNotice(
+    requireToken(session),
+    session.instituteId,
+    payload,
+    Boolean(session.teacherMode),
+  );
   return res.notice;
 }
 
 export async function deleteNotice(session: OperationsSession, noticeId: string): Promise<void> {
-  await apiDeleteNotice(requireToken(session), session.instituteId, noticeId);
+  await apiDeleteNotice(
+    requireToken(session),
+    session.instituteId,
+    noticeId,
+    Boolean(session.teacherMode),
+  );
 }

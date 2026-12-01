@@ -58,12 +58,17 @@ async def read_batch_attendance(
 ) -> BatchAttendanceResponse:
     """Return all batch students with their saved attendance status for the given date."""
     target_date = attendance_date or date.today()
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         entries = await get_batch_attendance(
             session,
             institute_id=ctx.institute_id,
             batch_id=batch_id,
             attendance_date=target_date,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -97,6 +102,10 @@ async def upsert_batch_attendance(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BatchAttendanceResponse:
     """Save or update attendance for all students in a batch on a single date."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         entries = await save_batch_attendance(
             session,
@@ -105,6 +114,7 @@ async def upsert_batch_attendance(
             attendance_date=payload.attendance_date,
             marked_by_user_id=ctx.user.user_id,
             entries=[(item.student_id, item.status) for item in payload.entries],
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

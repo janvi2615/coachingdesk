@@ -1,16 +1,19 @@
-import { ArrowLeftRight, Building2, GraduationCap, LogOut } from "lucide-react";
+import { useState } from "react";
+import { ArrowLeftRight, Building2, GraduationCap, Loader2, LogOut } from "lucide-react";
 
 import type { InstituteMembership } from "../types/api";
+import { InstallAppButton } from "./InstallAppButton";
 
 interface TopBarProps {
   userEmail: string | null;
   memberships: InstituteMembership[];
   selectedInstituteId: string | null;
   onSelectInstitute: (instituteId: string) => void;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void> | void;
   portalLabel?: string;
   switchViewLabel?: string;
   onSwitchView?: () => void;
+  trialDaysRemaining?: number | null;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -30,8 +33,20 @@ export function TopBar({
   portalLabel,
   switchViewLabel,
   onSwitchView,
+  trialDaysRemaining,
 }: TopBarProps) {
   const activeMembership = memberships.find((m) => m.institute_id === selectedInstituteId);
+  const [signingOut, setSigningOut] = useState(false);
+
+  async function handleSignOutClick() {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setSigningOut(false);
+    }
+  }
 
   return (
     <header className="sticky top-0 z-30 max-w-full border-b border-slate-200/80 bg-white/95 backdrop-blur">
@@ -52,6 +67,11 @@ export function TopBar({
                     : portalLabel}
                 </span>
               )}
+              {typeof trialDaysRemaining === "number" && trialDaysRemaining > 0 && (
+                <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                  Free Trial: {trialDaysRemaining}d left
+                </span>
+              )}
             </div>
             {userEmail && (
               <p className="truncate text-[11px] font-medium text-slate-500 sm:text-xs">
@@ -62,6 +82,7 @@ export function TopBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <InstallAppButton />
           {switchViewLabel && onSwitchView && (
             <button
               type="button"
@@ -94,11 +115,18 @@ export function TopBar({
 
           <button
             type="button"
-            onClick={onSignOut}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+            disabled={signingOut}
+            onClick={() => void handleSignOutClick()}
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
           >
-            <LogOut className="h-4 w-4 shrink-0" />
-            <span className="hidden xs:inline sm:inline">Sign Out</span>
+            {signingOut ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4 shrink-0" />
+            )}
+            <span className="hidden xs:inline sm:inline">
+              {signingOut ? "Signing Out..." : "Sign Out"}
+            </span>
           </button>
         </div>
       </div>

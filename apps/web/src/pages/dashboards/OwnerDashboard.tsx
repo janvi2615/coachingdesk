@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   Award,
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
+  FolderOpen,
   GraduationCap,
+  History,
   ImagePlus,
   IndianRupee,
   KeyRound,
@@ -35,11 +42,13 @@ import {
   Zap,
 } from "lucide-react";
 
+import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { TestsMarksPanel } from "../../components/TestsMarksPanel";
 import { TopBar } from "../../components/TopBar";
 import { getPublicEnv } from "../../lib/env";
 import { printFeeReceipt } from "../../lib/printReceipt";
+import { computeBatchRankForStudent, printMonthlyProgressCard } from "../../lib/printProgressCard";
 import { uploadCoachingAsset } from "../../lib/storage";
 import {
   assignBatchTeacher,
@@ -55,12 +64,14 @@ import {
   enrollStudentInBatch,
   generateMonthlyFees,
   getBatchAttendance,
+  listAcademicHistory,
   listBatches,
   listBatchTests,
   listFees,
   listNotices,
   listStaff,
   listStudents,
+  promoteBatch,
   saveFeeSettings,
   updateBatch,
   updateFeeStatus,
@@ -78,6 +89,7 @@ import {
   buildWhatsAppUrl,
 } from "../../lib/whatsapp";
 import type {
+  AcademicHistoryItem,
   AttendanceEntryItem,
   BatchItem,
   FeesSummary,
@@ -99,9 +111,10 @@ interface OwnerDashboardProps {
   onSelectInstitute: (instituteId: string) => void;
   onSwitchToTeacherView?: () => void;
   onSignOut: () => void;
+  trialDaysRemaining?: number | null;
 }
 
-type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff";
+type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff" | "history";
 type ActiveModal = "batch" | "student" | "teacher" | null;
 type FeeFilter = "all" | FeeStatus;
 type BatchDetailTab = "students" | "attendance" | "marks";
@@ -154,6 +167,7 @@ export function OwnerDashboard({
   onSelectInstitute,
   onSwitchToTeacherView,
   onSignOut,
+  trialDaysRemaining,
 }: OwnerDashboardProps) {
   const [activeTab, setActiveTab] = useState<OwnerTab>("batches");
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
@@ -162,9 +176,11 @@ export function OwnerDashboard({
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [academicHistory, setAcademicHistory] = useState<AcademicHistoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [selectedStudentFolderId, setSelectedStudentFolderId] = useState<string | null>(null);
   const [shareBanner, setShareBanner] = useState<WhatsAppShareBanner | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget | null>(null);
@@ -189,6 +205,7 @@ export function OwnerDashboard({
 
   // Student form state (create & edit) & Student Details modal state
   const [detailStudent, setDetailStudent] = useState<StudentItem | null>(null);
+  const [generatingProgressCardId, setGeneratingProgressCardId] = useState<string | null>(null);
   const [copiedCredStudentId, setCopiedCredStudentId] = useState<string | null>(null);
   const [editingStudent, setEditingStudent] = useState<StudentItem | null>(null);
   const [stuName, setStuName] = useState("");
@@ -198,7 +215,19 @@ export function OwnerDashboard({
   const [stuParentName, setStuParentName] = useState("");
   const [stuParentPhone, setStuParentPhone] = useState("");
   const [stuBatchId, setStuBatchId] = useState("");
+  const [stuMonthlyFee, setStuMonthlyFee] = useState("");
   const [stuEditBatchIds, setStuEditBatchIds] = useState<string[]>([]);
+
+  // 1-Click Batch Promotion modal state
+  const [promotingBatch, setPromotingBatch] = useState<BatchItem | null>(null);
+  const [promoNewName, setPromoNewName] = useState("");
+  const [promoMonthlyFee, setPromoMonthlyFee] = useState("");
+  const [promoSchedule, setPromoSchedule] = useState("");
+  const [promoTeacherKey, setPromoTeacherKey] = useState("");
+  const [promoSessionLabel, setPromoSessionLabel] = useState("2025-26");
+  const [promoArchiveSession, setPromoArchiveSession] = useState(true);
+  const [promoSelectedStudentIds, setPromoSelectedStudentIds] = useState<string[]>([]);
+  const [promoting, setPromoting] = useState(false);
 
   // Teacher / Staff form state (invite & edit)
   const [editingStaff, setEditingStaff] = useState<StaffMemberItem | null>(null);
@@ -210,8 +239,11 @@ export function OwnerDashboard({
   const [teachRole, setTeachRole] = useState<"faculty" | "admin" | "front_desk">("faculty");
   const [teachBatchIds, setTeachBatchIds] = useState<string[]>([]);
 
-  // Enroll existing student state per batch card
+  // Enroll existing student & quick action loading states
   const [enrollTargetByBatch, setEnrollTargetByBatch] = useState<Record<string, string>>({});
+  const [enrollingBatchId, setEnrollingBatchId] = useState<string | null>(null);
+  const [updatingBatchTeacherId, setUpdatingBatchTeacherId] = useState<string | null>(null);
+  const [updatingFeeId, setUpdatingFeeId] = useState<string | null>(null);
 
   // Fees & Receipts state (Stage 4)
   const [fees, setFees] = useState<StudentFeeItem[]>([]);
@@ -235,6 +267,8 @@ export function OwnerDashboard({
   const [savingUpi, setSavingUpi] = useState(false);
   const [upiSavedMsg, setUpiSavedMsg] = useState<string | null>(null);
   const [feeFilter, setFeeFilter] = useState<FeeFilter>("all");
+  const [selectedFeeFolderId, setSelectedFeeFolderId] = useState<string>("all");
+  const [pendingBreakdownOpen, setPendingBreakdownOpen] = useState(false);
   const [feeSearch, setFeeSearch] = useState("");
   const [feeModeByRow, setFeeModeByRow] = useState<Record<string, PaymentMode>>({});
 
@@ -268,17 +302,19 @@ export function OwnerDashboard({
     }
     setError(null);
     try {
-      const [batchRows, studentRows, staffRows, feeRes, noticeRows] = await Promise.all([
+      const [batchRows, studentRows, staffRows, feeRes, noticeRows, historyRows] = await Promise.all([
         listBatches(session),
         listStudents(session),
         listStaff(session),
         listFees(session),
         listNotices(session).catch(() => []),
+        listAcademicHistory(session).catch(() => []),
       ]);
       setBatches(batchRows);
       setStudents(studentRows);
       setStaff(staffRows);
       setNotices(noticeRows);
+      setAcademicHistory(historyRows);
       setFees(feeRes.fees ?? []);
       setFeeSummary(
         feeRes.summary ?? {
@@ -397,12 +433,30 @@ export function OwnerDashboard({
       (s) =>
         s.full_name.toLowerCase().includes(q) ||
         s.phone_e164.toLowerCase().includes(q) ||
-        s.roll_number.toLowerCase().includes(q),
+        (s.roll_number ?? "").toLowerCase().includes(q),
     );
   }, [uniqueStudents, searchQuery]);
 
+  const unassignedStudents = useMemo(
+    () => uniqueStudents.filter((s) => !s.batch_ids.some((id) => batchMap.has(id))),
+    [uniqueStudents, batchMap],
+  );
+
+  const folderStudents = useMemo(() => {
+    if (!selectedStudentFolderId) {
+      return [];
+    }
+    if (selectedStudentFolderId === "unassigned") {
+      return unassignedStudents;
+    }
+    return uniqueStudents.filter((s) => s.batch_ids.includes(selectedStudentFolderId));
+  }, [selectedStudentFolderId, uniqueStudents, unassignedStudents]);
+
   const computedFeeSummary = useMemo(() => {
     let totalCollected = 0;
+    let upiCollected = 0;
+    let cashCollected = 0;
+    let bankCollected = 0;
     let totalPending = 0;
     let paidCount = 0;
     let pendingCount = 0;
@@ -411,6 +465,14 @@ export function OwnerDashboard({
       if (f.status === "paid") {
         totalCollected += f.amount;
         paidCount += 1;
+        const mode = (f.payment_mode || "upi").toLowerCase();
+        if (mode === "cash") {
+          cashCollected += f.amount;
+        } else if (mode === "bank") {
+          bankCollected += f.amount;
+        } else {
+          upiCollected += f.amount;
+        }
       } else {
         totalPending += f.amount;
         if (f.status === "verification_pending") {
@@ -421,10 +483,18 @@ export function OwnerDashboard({
       }
     }
     if (fees.length === 0) {
-      return feeSummary;
+      return {
+        ...feeSummary,
+        upi_collected: feeSummary.upi_collected ?? 0,
+        cash_collected: feeSummary.cash_collected ?? 0,
+        bank_collected: feeSummary.bank_collected ?? 0,
+      };
     }
     return {
       total_collected: Math.round(totalCollected * 100) / 100,
+      upi_collected: Math.round(upiCollected * 100) / 100,
+      cash_collected: Math.round(cashCollected * 100) / 100,
+      bank_collected: Math.round(bankCollected * 100) / 100,
       total_pending: Math.round(totalPending * 100) / 100,
       paid_count: paidCount,
       pending_count: pendingCount,
@@ -432,11 +502,65 @@ export function OwnerDashboard({
     };
   }, [fees, feeSummary]);
 
+  const pendingBreakdown = useMemo(() => {
+    const unpaid = fees.filter((f) => f.status !== "paid");
+    const byBatch = new Map<string, { batchName: string; amount: number; count: number }>();
+    for (const f of unpaid) {
+      const stuBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
+        .map((id) => batchMap.get(id)?.name)
+        .filter((n): n is string => Boolean(n));
+      const names = f.batch_names && f.batch_names.length > 0 ? f.batch_names : stuBatches;
+      const label = names.length > 0 ? names.join(", ") : "Unassigned";
+      const cur = byBatch.get(label) ?? { batchName: label, amount: 0, count: 0 };
+      cur.amount = Math.round((cur.amount + f.amount) * 100) / 100;
+      cur.count += 1;
+      byBatch.set(label, cur);
+    }
+    const byStudent = new Map<
+      string,
+      { studentId: string; studentName: string; batchLabel: string; amount: number; count: number }
+    >();
+    for (const f of unpaid) {
+      const stuBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
+        .map((id) => batchMap.get(id)?.name)
+        .filter((n): n is string => Boolean(n));
+      const names = f.batch_names && f.batch_names.length > 0 ? f.batch_names : stuBatches;
+      const cur = byStudent.get(f.student_id) ?? {
+        studentId: f.student_id,
+        studentName: f.student_name,
+        batchLabel: names.join(", ") || "Unassigned",
+        amount: 0,
+        count: 0,
+      };
+      cur.amount = Math.round((cur.amount + f.amount) * 100) / 100;
+      cur.count += 1;
+      byStudent.set(f.student_id, cur);
+    }
+    return {
+      batches: Array.from(byBatch.values()).sort((a, b) => b.amount - a.amount),
+      students: Array.from(byStudent.values()).sort((a, b) => b.amount - a.amount),
+    };
+  }, [fees, studentMap, batchMap]);
+
   const filteredFees = useMemo(() => {
     const q = feeSearch.trim().toLowerCase();
     return fees.filter((f) => {
       if (feeFilter !== "all" && f.status !== feeFilter) {
         return false;
+      }
+      if (selectedFeeFolderId !== "all") {
+        const stuBatchIds = studentMap.get(f.student_id)?.batch_ids ?? [];
+        const activeBatchIds = stuBatchIds.filter((id) => batchMap.has(id));
+        if (selectedFeeFolderId === "unassigned") {
+          if (activeBatchIds.length > 0) {
+            return false;
+          }
+        } else if (!activeBatchIds.includes(selectedFeeFolderId)) {
+          const targetBatchName = batchMap.get(selectedFeeFolderId)?.name;
+          if (!targetBatchName || !(f.batch_names ?? []).includes(targetBatchName)) {
+            return false;
+          }
+        }
       }
       if (!q) {
         return true;
@@ -454,7 +578,7 @@ export function OwnerDashboard({
         batchText.includes(q)
       );
     });
-  }, [fees, feeFilter, feeSearch, studentMap, batchMap]);
+  }, [fees, feeFilter, selectedFeeFolderId, feeSearch, studentMap, batchMap]);
 
   const appUrl =
     getPublicEnv().publicAppUrl ||
@@ -535,9 +659,55 @@ export function OwnerDashboard({
     setStuCourse("");
     setStuParentName("");
     setStuParentPhone("");
-    setStuBatchId(preselectedBatchId ?? batches[0]?.id ?? "");
+    const defaultBatchId = preselectedBatchId ?? batches[0]?.id ?? "";
+    setStuBatchId(defaultBatchId);
+    const matchedBatch = batches.find((b) => b.id === defaultBatchId);
+    setStuMonthlyFee(
+      matchedBatch?.monthly_fee !== undefined && matchedBatch?.monthly_fee !== null
+        ? String(matchedBatch.monthly_fee)
+        : "",
+    );
     setStuEditBatchIds([]);
     setActiveModal("student");
+  }
+
+  async function handleGenerateProgressCard(stu: StudentItem) {
+    setGeneratingProgressCardId(stu.id);
+    try {
+      const primaryBatchId = stu.batch_ids[0];
+      const primaryBatchName = primaryBatchId
+        ? (batchMap.get(primaryBatchId)?.name ?? "Enrolled Batch")
+        : stu.course || "Enrolled Batch";
+      const tests = primaryBatchId ? await listBatchTests(session, primaryBatchId) : [];
+      const rankStats = computeBatchRankForStudent({
+        studentId: stu.id,
+        tests,
+      });
+      const monthLabel = new Date().toLocaleDateString("en-IN", {
+        month: "long",
+        year: "numeric",
+      });
+      printMonthlyProgressCard({
+        instituteName: activeMembership.institute_name,
+        instituteAddress: instituteAddress || undefined,
+        monthLabel,
+        studentName: stu.full_name,
+        rollNumber: stu.roll_number || undefined,
+        batchName: primaryBatchName,
+        attendancePercentage:
+          typeof stu.attendance_percentage === "number" ? stu.attendance_percentage : null,
+        attendancePresent: stu.attendance_present ?? 0,
+        attendanceTotal: stu.attendance_total ?? 0,
+        batchRank: rankStats.batchRank,
+        totalStudentsInBatch: rankStats.totalStudentsInBatch,
+        overallMarksPercentage: rankStats.overallMarksPercentage,
+        tests: rankStats.studentTests,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate Monthly Progress Card.");
+    } finally {
+      setGeneratingProgressCardId(null);
+    }
   }
 
   function openEditStudentModal(student: StudentItem) {
@@ -550,8 +720,77 @@ export function OwnerDashboard({
     setStuCourse(student.course ?? "");
     setStuParentName(student.parent_name);
     setStuParentPhone(student.parent_phone_e164.replace(/^\+91/, ""));
+    setStuMonthlyFee(
+      student.monthly_fee !== undefined && student.monthly_fee !== null
+        ? String(student.monthly_fee)
+        : "",
+    );
     setStuEditBatchIds(student.batch_ids);
     setActiveModal("student");
+  }
+
+  function openPromoteBatchModal(batch: BatchItem) {
+    setError(null);
+    setPromotingBatch(batch);
+    const nextClassMatch = batch.name.match(/^(.*?\bClass\s+)(\d+)(.*)$/i);
+    const suggestedName = nextClassMatch
+      ? `${nextClassMatch[1]}${Number(nextClassMatch[2]) + 1}${nextClassMatch[3]}`
+      : `${batch.name} (Next Session)`;
+    setPromoNewName(suggestedName);
+    setPromoMonthlyFee(
+      batch.monthly_fee !== undefined && batch.monthly_fee !== null
+        ? String(batch.monthly_fee)
+        : "",
+    );
+    setPromoSchedule(batch.schedule_text ?? "");
+    const matchedTeacher = staff.find(
+      (s) =>
+        (batch.teacher_user_id && s.user_id === batch.teacher_user_id) ||
+        (batch.teacher_name && s.full_name.toLowerCase() === batch.teacher_name.toLowerCase()),
+    );
+    setPromoTeacherKey(matchedTeacher?.id ?? "");
+    const nowYear = new Date().getFullYear();
+    setPromoSessionLabel(`${nowYear - 1}-${String(nowYear).slice(-2)}`);
+    setPromoArchiveSession(true);
+    const enrolled = students
+      .filter((s) => s.batch_ids.includes(batch.id))
+      .map((s) => s.id);
+    setPromoSelectedStudentIds(enrolled);
+  }
+
+  async function handlePromoteBatchSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!promotingBatch) {
+      return;
+    }
+    setPromoting(true);
+    setError(null);
+    try {
+      const selectedStaff = staff.find((s) => s.id === promoTeacherKey);
+      const parsedFee = promoMonthlyFee.trim() ? Number(promoMonthlyFee.trim()) : null;
+      const result = await promoteBatch(session, promotingBatch.id, {
+        new_name: promoNewName.trim(),
+        new_monthly_fee: parsedFee !== null && !Number.isNaN(parsedFee) ? parsedFee : null,
+        teacher_user_id: selectedStaff?.user_id ?? null,
+        teacher_name: selectedStaff?.full_name ?? "",
+        schedule_text: promoSchedule.trim(),
+        student_ids: promoSelectedStudentIds,
+        session_label: promoSessionLabel.trim(),
+        archive_prior_session: promoArchiveSession,
+      });
+      setPromotingBatch(null);
+      setActionBanner(
+        `Promoted ${result.promoted_student_count} student(s) to ${result.batch.name}!` +
+          (result.carried_dues_count > 0
+            ? ` ${result.carried_dues_count} unpaid due(s) carried as Previous Session Dues.`
+            : ""),
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to promote batch. Please try again.");
+    } finally {
+      setPromoting(false);
+    }
   }
 
   async function handleCopyStudentCredentials(student: StudentItem) {
@@ -572,7 +811,7 @@ export function OwnerDashboard({
         await navigator.clipboard.writeText(text);
       }
       setCopiedCredStudentId(student.id);
-      setActionBanner(`${student.full_name} ke login credentials copy ho gaye!`);
+      setActionBanner(`Copied login credentials for ${student.full_name}!`);
       setTimeout(() => setCopiedCredStudentId((curr) => (curr === student.id ? null : curr)), 2500);
     } catch {
       setActionBanner(`Mobile: ${student.phone_e164} | PIN: ${student.login_pin}`);
@@ -661,6 +900,9 @@ export function OwnerDashboard({
     const formattedName = formatProperName(stuName);
     const formattedParentName = formatProperName(stuParentName);
     try {
+      const parsedStudentFee = stuMonthlyFee.trim() ? Number(stuMonthlyFee.trim()) : null;
+      const validStudentFee =
+        parsedStudentFee !== null && !Number.isNaN(parsedStudentFee) ? parsedStudentFee : null;
       if (editingStudent) {
         await updateStudent(session, editingStudent.id, {
           full_name: formattedName,
@@ -669,9 +911,11 @@ export function OwnerDashboard({
           parent_phone: stuParentPhone,
           roll_number: stuRoll,
           course: stuCourse,
+          monthly_fee: validStudentFee,
+          clear_monthly_fee: validStudentFee === null,
           batch_ids: stuEditBatchIds,
         });
-        setActionBanner(`${formattedName} ke details update ho gaye.`);
+        setActionBanner(`Updated details for ${formattedName}.`);
       } else {
         const created = await createStudent(session, {
           full_name: formattedName,
@@ -680,6 +924,7 @@ export function OwnerDashboard({
           parent_phone: stuParentPhone,
           roll_number: stuRoll,
           course: stuCourse,
+          monthly_fee: validStudentFee,
           batch_id: stuBatchId || null,
         });
         const msg = buildStudentInviteMessage({
@@ -690,7 +935,7 @@ export function OwnerDashboard({
           appUrl,
         });
         setShareBanner({
-          title: `${created.full_name} add ho gaye! (PIN: ${created.login_pin})`,
+          title: `${created.full_name} added! (PIN: ${created.login_pin})`,
           subtitle:
             "Share 1-click login link, mobile number, and 4-digit PIN with the student via WhatsApp.",
           url: buildWhatsAppUrl(created.parent_phone_e164 || created.phone_e164, msg),
@@ -733,7 +978,7 @@ export function OwnerDashboard({
           role: editingStaff.role === "owner" ? undefined : teachRole,
           assigned_batch_ids: teachBatchIds,
         });
-        setActionBanner(`${formattedName} ke details update ho gaye.`);
+        setActionBanner(`Updated details for ${formattedName}.`);
       } else {
         const created = await createStaff(session, {
           full_name: formattedName,
@@ -761,8 +1006,8 @@ export function OwnerDashboard({
         });
         setShareBanner({
           title: created.auth_ready
-            ? `${created.full_name} 's Teacher account activated successfully!`
-            : `${created.full_name} add ho gaye!${created.login_pin ? ` (PIN: ${created.login_pin})` : ""}`,
+            ? `${created.full_name}'s Teacher account has been activated!`
+            : `${created.full_name} added!${created.login_pin ? ` (PIN: ${created.login_pin})` : ""}`,
           subtitle: created.auth_ready
             ? "Share email and temporary password via WhatsApp for direct login."
             : created.phone_e164 && created.login_pin
@@ -827,6 +1072,8 @@ export function OwnerDashboard({
 
   async function handleChangeBatchTeacher(batchId: string, staffId: string) {
     const selected = teachersOnly.find((t) => t.id === staffId);
+    setUpdatingBatchTeacherId(batchId);
+    setError(null);
     try {
       await assignBatchTeacher(
         session,
@@ -834,9 +1081,16 @@ export function OwnerDashboard({
         selected?.user_id ?? null,
         selected?.full_name ?? "",
       );
+      setActionBanner(
+        selected
+          ? `Assigned ${selected.full_name} to the batch.`
+          : "Removed teacher assignment from the batch.",
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update teacher. Please try again.");
+    } finally {
+      setUpdatingBatchTeacherId(null);
     }
   }
 
@@ -845,12 +1099,17 @@ export function OwnerDashboard({
     if (!studentId) {
       return;
     }
+    setEnrollingBatchId(batchId);
+    setError(null);
     try {
       await enrollStudentInBatch(session, batchId, studentId);
       setEnrollTargetByBatch((prev) => ({ ...prev, [batchId]: "" }));
+      setActionBanner("Student enrolled in batch successfully.");
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to enroll student in batch. Please try again.");
+    } finally {
+      setEnrollingBatchId(null);
     }
   }
 
@@ -976,7 +1235,7 @@ export function OwnerDashboard({
       await loadAll();
       if (result.created_count > 0) {
         setUpiSavedMsg(
-          `${result.billing_month} (${result.fee_label}) ke ${result.created_count} students ki pending fee generate ho gayi!` +
+          `Generated pending fees for ${result.created_count} student${result.created_count === 1 ? "" : "s"} for ${result.billing_month} (${result.fee_label})!` +
             (result.skipped_existing_count > 0
               ? ` (${result.skipped_existing_count} already existing skipped)`
               : ""),
@@ -1118,7 +1377,7 @@ export function OwnerDashboard({
           notes: feeNotes,
         });
         setActionBanner(
-          `${created.student_name} ke liye "${created.fee_label}" fee save ho gayi!`,
+          `Saved "${created.fee_label}" fee for ${created.student_name}!`,
         );
       }
       setFeeLabel("");
@@ -1135,22 +1394,58 @@ export function OwnerDashboard({
     }
   }
 
-  async function handleToggleFeeStatus(fee: StudentFeeItem, nextStatus: FeeStatus) {
+  async function handleToggleFeeStatus(
+    fee: StudentFeeItem,
+    nextStatus: FeeStatus,
+    explicitMode?: PaymentMode,
+  ) {
+    setUpdatingFeeId(fee.id);
     setError(null);
     setFeeFormError(null);
     try {
-      const mode = feeModeByRow[fee.id] || "upi";
-      await updateFeeStatus(session, fee.id, nextStatus, nextStatus === "paid" ? mode : "");
+      const mode = explicitMode || feeModeByRow[fee.id] || "upi";
+      const updatedFee = await updateFeeStatus(
+        session,
+        fee.id,
+        nextStatus,
+        nextStatus === "paid" ? mode : "",
+      );
+      if (nextStatus === "paid" && updatedFee) {
+        try {
+          printFeeReceipt({
+            instituteName: activeMembership.institute_name,
+            instituteAddress,
+            receiptNumber: updatedFee.receipt_number || "PAID",
+            studentName: updatedFee.student_name,
+            rollNumber: updatedFee.roll_number,
+            batchOrClass:
+              updatedFee.batch_names?.join(", ") ||
+              studentMap.get(updatedFee.student_id)?.course ||
+              "",
+            feeLabel: updatedFee.fee_label,
+            billingMonth: updatedFee.billing_month,
+            amount: updatedFee.amount,
+            paymentMode: updatedFee.payment_mode || mode,
+            paidAt: updatedFee.paid_at,
+            dueDate: updatedFee.due_date,
+            utrNumber: updatedFee.utr_number,
+          });
+        } catch {
+          // Ignore popup-blocked environments
+        }
+      }
       setActionBanner(
         nextStatus === "paid"
-          ? `${fee.student_name} ki fee PAID mark ho gayi!`
-          : `${fee.student_name} ki fee PENDING mark ho gayi.`,
+          ? `Marked ${fee.student_name}'s fee as PAID (${mode.toUpperCase()})! Official receipt ${updatedFee?.receipt_number ?? ""} generated.`
+          : `Marked ${fee.student_name}'s fee as PENDING.`,
       );
       await loadAll();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to update fee status. Please try again.";
       setError(msg);
       setFeeFormError(msg);
+    } finally {
+      setUpdatingFeeId(null);
     }
   }
 
@@ -1185,8 +1480,133 @@ export function OwnerDashboard({
     },
   ];
 
+  function renderStudentRow(stu: StudentItem) {
+    const inviteUrl = buildWhatsAppUrl(
+      stu.parent_phone_e164 || stu.phone_e164,
+      buildStudentInviteMessage({
+        studentName: stu.full_name,
+        phoneE164: stu.phone_e164,
+        loginPin: stu.login_pin,
+        instituteName: activeMembership.institute_name,
+        appUrl,
+      }),
+    );
+    return (
+      <div
+        key={stu.id}
+        className="flex flex-col justify-between gap-2.5 py-3 sm:flex-row sm:items-center"
+      >
+        <button
+          type="button"
+          onClick={() => setDetailStudent(stu)}
+          className="min-w-0 flex-1 text-left transition hover:opacity-85"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-extrabold text-[#0F172A] underline-offset-2 hover:underline">
+              {stu.full_name}
+            </span>
+            {stu.roll_number && (
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                Roll: {stu.roll_number}
+              </span>
+            )}
+            {stu.course && (
+              <span className="rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700">
+                {stu.course}
+              </span>
+            )}
+            {stu.login_pin && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-800">
+                <KeyRound className="h-3 w-3" />
+                PIN: {stu.login_pin}
+              </span>
+            )}
+            {typeof stu.attendance_percentage === "number" && (
+              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                Att: {stu.attendance_percentage}%
+              </span>
+            )}
+          </div>
+          <p className="mt-1 break-words text-xs text-slate-600">
+            Mobile: <strong className="text-[#0F172A]">{stu.phone_e164}</strong>
+            {stu.parent_name ? ` • Parent: ${stu.parent_name}` : ""}
+            {stu.parent_phone_e164 ? ` (${stu.parent_phone_e164})` : ""}
+          </p>
+          {searchQuery.trim() !== "" && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {stu.batch_ids.length > 0 ? (
+                stu.batch_ids.map((bId) => (
+                  <span
+                    key={bId}
+                    className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
+                  >
+                    {batchMap.get(bId)?.name ?? "Batch"}
+                  </span>
+                ))
+              ) : (
+                <span className="text-[11px] text-amber-700">Not Enrolled</span>
+              )}
+            </div>
+          )}
+        </button>
+
+        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:justify-end">
+          <button
+            type="button"
+            onClick={() => setDetailStudent(stu)}
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100"
+          >
+            <Eye className="h-3.5 w-3.5 shrink-0" />
+            <span>Details</span>
+          </button>
+          <button
+            type="button"
+            aria-label={`Copy credentials ${stu.full_name}`}
+            onClick={() => void handleCopyStudentCredentials(stu)}
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+          >
+            <Copy className="h-3.5 w-3.5 shrink-0" />
+            <span>{copiedCredStudentId === stu.id ? "Copied!" : "Copy PIN"}</span>
+          </button>
+          <a
+            href={inviteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-initial"
+          >
+            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>Share Login on WhatsApp</span>
+          </a>
+          <button
+            type="button"
+            aria-label={`Edit student ${stu.full_name}`}
+            onClick={() => openEditStudentModal(stu)}
+            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={`Delete student ${stu.full_name}`}
+            onClick={() =>
+              setDeleteTarget({
+                kind: "student",
+                id: stu.id,
+                name: stu.full_name,
+              })
+            }
+            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
+      <ConfirmationToast message={actionBanner} onClose={() => setActionBanner(null)} />
       <TopBar
         userEmail={userEmail}
         memberships={memberships}
@@ -1194,6 +1614,7 @@ export function OwnerDashboard({
         onSelectInstitute={onSelectInstitute}
         switchViewLabel={onSwitchToTeacherView ? "Switch to Teacher View" : undefined}
         onSwitchView={onSwitchToTeacherView}
+        trialDaysRemaining={trialDaysRemaining}
         onSignOut={onSignOut}
       />
 
@@ -1259,7 +1680,10 @@ export function OwnerDashboard({
               {shareBanner.inviteLink && (
                 <button
                   type="button"
-                  onClick={() => void navigator.clipboard?.writeText(shareBanner.inviteLink ?? "")}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(shareBanner.inviteLink ?? "");
+                    setActionBanner("Login link copied to clipboard!");
+                  }}
                   className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                 >
                   <Copy className="h-3.5 w-3.5 shrink-0" />
@@ -1284,26 +1708,6 @@ export function OwnerDashboard({
                 <X className="h-4 w-4" />
               </button>
             </div>
-          </div>
-        )}
-
-        {actionBanner && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 sm:text-sm"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-              <span className="truncate">{actionBanner}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActionBanner(null)}
-              className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-100"
-              aria-label="Close alert"
-            >
-              <X className="h-4 w-4" />
-            </button>
           </div>
         )}
 
@@ -1391,29 +1795,31 @@ export function OwnerDashboard({
           </div>
         </section>
 
-        {/* Overview KPIs */}
-        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
-          {stats.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.label}
-                className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-slate-500">{item.label}</span>
-                  <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:h-9 sm:w-9 ${item.tone}`}>
-                    <Icon className="h-4 w-4" />
+        {/* Overview KPIs (shown only on Home/Batches screen) */}
+        {activeTab === "batches" && (
+          <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+            {stats.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.label}
+                  className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-slate-500">{item.label}</span>
+                    <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:h-9 sm:w-9 ${item.tone}`}>
+                      <Icon className="h-4 w-4" />
+                    </div>
                   </div>
+                  <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3 sm:text-2xl">
+                    {item.value}
+                  </p>
+                  <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:text-xs">{item.hint}</p>
                 </div>
-                <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3 sm:text-2xl">
-                  {item.value}
-                </p>
-                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:text-xs">{item.hint}</p>
-              </div>
-            );
-          })}
-        </section>
+              );
+            })}
+          </section>
+        )}
 
         {/* Workspace Card + Responsive Bottom/Top Tabs */}
         <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
@@ -1443,7 +1849,10 @@ export function OwnerDashboard({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "students"}
-                onClick={() => setActiveTab("students")}
+                onClick={() => {
+                  setActiveTab("students");
+                  setSelectedStudentFolderId(null);
+                }}
                 className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "students"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
@@ -1524,20 +1933,22 @@ export function OwnerDashboard({
                 <Megaphone className="h-4 w-4 shrink-0" />
                 <span className="truncate">Notices ({notices.length})</span>
               </button>
-            </div>
 
-            {activeTab === "students" && (
-              <div className="relative w-full md:w-64">
-                <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search student name, roll no, or phone..."
-                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
-                />
-              </div>
-            )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "history"}
+                onClick={() => setActiveTab("history")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "history"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <History className="h-4 w-4 shrink-0" />
+                <span className="truncate">Academic History</span>
+              </button>
+            </div>
           </div>
 
           {loading ? (
@@ -1644,9 +2055,10 @@ export function OwnerDashboard({
                           <label className="block text-xs font-semibold text-slate-500">
                             Assigned Teacher
                             <select
+                              disabled={updatingBatchTeacherId === batch.id}
                               value={selectedStaffMatch?.id ?? ""}
                               onChange={(e) => void handleChangeBatchTeacher(batch.id, e.target.value)}
-                              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
+                              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                             >
                               <option value="">
                                 {batch.teacher_name
@@ -1660,6 +2072,14 @@ export function OwnerDashboard({
                               ))}
                             </select>
                           </label>
+                          <button
+                            type="button"
+                            onClick={() => openPromoteBatchModal(batch)}
+                            className="mt-2.5 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-50"
+                          >
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                            Promote / Bulk Update Batch
+                          </button>
                         </div>
                       </div>
 
@@ -1700,10 +2120,13 @@ export function OwnerDashboard({
                             <button
                               type="button"
                               onClick={() => void handleEnrollExisting(batch.id)}
-                              disabled={!enrollTargetByBatch[batch.id]}
-                              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                              disabled={!enrollTargetByBatch[batch.id] || enrollingBatchId === batch.id}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                              Add
+                              {enrollingBatchId === batch.id && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              )}
+                              {enrollingBatchId === batch.id ? "Adding..." : "Add"}
                             </button>
                           </div>
                         )}
@@ -1714,139 +2137,190 @@ export function OwnerDashboard({
               </div>
             )
           ) : activeTab === "students" ? (
-            filteredStudents.length === 0 ? (
-              <div className="py-12 text-center">
-                <Users className="mx-auto h-10 w-10 text-slate-300" />
-                <h2 className="mt-3 text-base font-bold text-[#0F172A]">No students found</h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  Click "Add Student" above to register your first admission.
-                </p>
+            <div className="mt-4 space-y-4 md:mt-5">
+              {/* Top Global Search Bar */}
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search any student by name, roll no, or phone..."
+                  className="min-h-[46px] w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pr-10 pl-10 text-base text-[#0F172A] transition focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear student search"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute top-2.5 right-2.5 inline-flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
-            ) : (
-              <div className="mt-4 divide-y divide-slate-100 md:mt-5">
-                {filteredStudents.map((stu) => {
-                  const inviteUrl = buildWhatsAppUrl(
-                    stu.parent_phone_e164 || stu.phone_e164,
-                    buildStudentInviteMessage({
-                      studentName: stu.full_name,
-                      phoneE164: stu.phone_e164,
-                      loginPin: stu.login_pin,
-                      instituteName: activeMembership.institute_name,
-                      appUrl,
-                    }),
-                  );
-                  return (
-                    <div
-                      key={stu.id}
-                      className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
-                    >
+
+              {searchQuery.trim() !== "" ? (
+                filteredStudents.length === 0 ? (
+                  <div className="py-10 text-center">
+                    <Users className="mx-auto h-10 w-10 text-slate-300" />
+                    <h2 className="mt-3 text-base font-bold text-[#0F172A]">No matching students</h2>
+                    <p className="mt-1 text-sm text-slate-500">
+                      No students found matching "{searchQuery.trim()}".
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-500">
+                      <span>Search results ({filteredStudents.length})</span>
                       <button
                         type="button"
-                        onClick={() => setDetailStudent(stu)}
-                        className="min-w-0 flex-1 text-left transition hover:opacity-85"
+                        onClick={() => setSearchQuery("")}
+                        className="font-bold text-indigo-600 hover:underline"
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-extrabold text-[#0F172A] underline-offset-2 hover:underline sm:text-base">
-                            {stu.full_name}
-                          </span>
-                          {stu.roll_number && (
-                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
-                              Roll: {stu.roll_number}
-                            </span>
-                          )}
-                          {stu.course && (
-                            <span className="rounded-md bg-violet-50 px-2 py-0.5 text-xs font-semibold text-violet-700">
-                              {stu.course}
-                            </span>
-                          )}
-                          {stu.login_pin && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-extrabold text-emerald-800">
-                              <KeyRound className="h-3 w-3" />
-                              PIN: {stu.login_pin}
-                            </span>
-                          )}
-                          {typeof stu.attendance_percentage === "number" && (
-                            <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-700">
-                              Att: {stu.attendance_percentage}%
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 break-words text-xs text-slate-600">
-                          Mobile: <strong className="text-[#0F172A]">{stu.phone_e164}</strong>
-                          {stu.parent_name ? ` • Parent: ${stu.parent_name}` : ""}
-                          {stu.parent_phone_e164 ? ` (${stu.parent_phone_e164})` : ""}
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {stu.batch_ids.length > 0 ? (
-                            stu.batch_ids.map((bId) => (
-                              <span
-                                key={bId}
-                                className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700"
-                              >
-                                {batchMap.get(bId)?.name ?? "Batch"}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-[11px] text-amber-700">Not Enrolled</span>
-                          )}
-                        </div>
+                        Clear search
                       </button>
-
-                      <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setDetailStudent(stu)}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100"
-                        >
-                          <Eye className="h-3.5 w-3.5 shrink-0" />
-                          <span>Details</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Copy credentials ${stu.full_name}`}
-                          onClick={() => void handleCopyStudentCredentials(stu)}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
-                        >
-                          <Copy className="h-3.5 w-3.5 shrink-0" />
-                          <span>{copiedCredStudentId === stu.id ? "Copied!" : "Copy PIN"}</span>
-                        </button>
-                        <a
-                          href={inviteUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-initial"
-                        >
-                          <MessageCircle className="h-4 w-4 shrink-0" />
-                          <span>Share Login on WhatsApp</span>
-                        </a>
-                        <button
-                          type="button"
-                          aria-label={`Edit student ${stu.full_name}`}
-                          onClick={() => openEditStudentModal(stu)}
-                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete student ${stu.full_name}`}
-                          onClick={() =>
-                            setDeleteTarget({
-                              kind: "student",
-                              id: stu.id,
-                              name: stu.full_name,
-                            })
-                          }
-                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {filteredStudents.map((stu) => renderStudentRow(stu))}
+                    </div>
+                  </div>
+                )
+              ) : selectedStudentFolderId !== null ? (
+                (() => {
+                  const selectedFolderBatch =
+                    selectedStudentFolderId === "unassigned"
+                      ? null
+                      : batchMap.get(selectedStudentFolderId) ?? null;
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedStudentFolderId(null)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] shadow-2xs transition hover:bg-slate-50"
+                          >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                            <span>Back to All Classes</span>
+                          </button>
+                          <div>
+                            <h2 className="text-sm font-extrabold text-[#0F172A] sm:text-base">
+                              {selectedFolderBatch ? selectedFolderBatch.name : "Unassigned Students"}
+                            </h2>
+                            <p className="text-xs text-slate-500">
+                              {folderStudents.length}{" "}
+                              {folderStudents.length === 1 ? "Student" : "Students"}
+                              {selectedFolderBatch?.monthly_fee !== undefined &&
+                              selectedFolderBatch?.monthly_fee !== null
+                                ? ` • ₹${selectedFolderBatch.monthly_fee}/mo`
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
                       </div>
+
+                      {folderStudents.length === 0 ? (
+                        <div className="py-10 text-center">
+                          <Users className="mx-auto h-10 w-10 text-slate-300" />
+                          <h3 className="mt-3 text-base font-bold text-[#0F172A]">
+                            No students in this class yet
+                          </h3>
+                          <p className="mt-1 text-sm text-slate-500">
+                            Click "Add Student" above to enroll students in this batch.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {folderStudents.map((stu) => renderStudentRow(stu))}
+                        </div>
+                      )}
                     </div>
                   );
-                })}
-              </div>
-            )
+                })()
+              ) : batches.length === 0 && uniqueStudents.length === 0 ? (
+                <div className="py-12 text-center">
+                  <Users className="mx-auto h-10 w-10 text-slate-300" />
+                  <h2 className="mt-3 text-base font-bold text-[#0F172A]">No students found</h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Click "Add Student" above to register your first admission.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {batches.map((batch) => {
+                    const classCount = uniqueStudents.filter((s) =>
+                      s.batch_ids.includes(batch.id),
+                    ).length;
+                    return (
+                      <button
+                        key={batch.id}
+                        type="button"
+                        onClick={() => setSelectedStudentFolderId(batch.id)}
+                        className="group flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 text-left transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
+                              <FolderOpen className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
+                                {batch.name}
+                              </h3>
+                              <p className="truncate text-xs text-slate-500">
+                                {batch.subject || "General"}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-3 flex items-center justify-between border-t border-slate-200/70 pt-2.5 text-xs">
+                          <span className="font-bold text-indigo-700">
+                            {classCount} {classCount === 1 ? "Student" : "Students"}
+                          </span>
+                          <span className="rounded-lg bg-white px-2 py-0.5 font-semibold text-slate-700 shadow-2xs">
+                            {batch.monthly_fee !== undefined && batch.monthly_fee !== null
+                              ? `₹${batch.monthly_fee}/mo`
+                              : "Fee not set"}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  {unassignedStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStudentFolderId("unassigned")}
+                      className="group flex flex-col justify-between rounded-2xl border border-amber-200/90 bg-amber-50/50 p-4 text-left transition hover:border-amber-300 hover:bg-amber-50 hover:shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 transition group-hover:bg-amber-600 group-hover:text-white">
+                            <FolderOpen className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
+                              Unassigned Students
+                            </h3>
+                            <p className="truncate text-xs text-slate-500">Not enrolled in a batch</p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-3 flex items-center justify-between border-t border-amber-200/70 pt-2.5 text-xs">
+                        <span className="font-bold text-amber-800">
+                          {unassignedStudents.length}{" "}
+                          {unassignedStudents.length === 1 ? "Student" : "Students"}
+                        </span>
+                        <span className="rounded-lg bg-white px-2 py-0.5 font-semibold text-slate-600 shadow-2xs">
+                          No Batch
+                        </span>
+                      </div>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           ) : activeTab === "fees" ? (
             <div className="mt-4 space-y-5 md:mt-5">
               {/* UPI Settings Card */}
@@ -1901,8 +2375,9 @@ export function OwnerDashboard({
                     <button
                       type="submit"
                       disabled={savingUpi || uploadingQr}
-                      className="min-h-[44px] w-full rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                     >
+                      {savingUpi && <Loader2 className="h-4 w-4 animate-spin" />}
                       {savingUpi ? "Saving..." : "Save UPI Settings"}
                     </button>
                   </div>
@@ -1911,7 +2386,7 @@ export function OwnerDashboard({
                 {/* Automated Monthly Fees & Official Receipt Address */}
                 <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-indigo-100 bg-white/85 p-3.5 sm:grid-cols-2 lg:grid-cols-12">
                   <label className="block text-xs font-semibold text-slate-700 lg:col-span-5">
-                    Coaching Address (PDF Receipt ke liye)
+                    Institute Address (for PDF Receipts)
                     <input
                       value={instituteAddress}
                       onChange={(e) => setInstituteAddress(e.target.value)}
@@ -1919,8 +2394,8 @@ export function OwnerDashboard({
                       className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
                     />
                   </label>
-                  <label className="block text-xs font-semibold text-slate-700 lg:col-span-2">
-                    Due Day (1–28)
+                  <label className="block text-xs font-semibold text-slate-700 lg:col-span-3">
+                    Monthly Fee Due Date (e.g., 10th of every month)
                     <input
                       type="number"
                       min={1}
@@ -1930,7 +2405,7 @@ export function OwnerDashboard({
                       className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
                     />
                   </label>
-                  <div className="flex flex-col justify-end lg:col-span-3">
+                  <div className="flex flex-col justify-end lg:col-span-2">
                     <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-[#0F172A]">
                       <input
                         type="checkbox"
@@ -1938,7 +2413,7 @@ export function OwnerDashboard({
                         onChange={(e) => void handleToggleAutoMonthlyFees(e.target.checked)}
                         className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
-                      <span>Auto-Generate Monthly Fees</span>
+                      <span>Auto-Generate Monthly Fees (1st of every month)</span>
                     </label>
                   </div>
                   <div className="flex items-end lg:col-span-2">
@@ -1946,9 +2421,13 @@ export function OwnerDashboard({
                       type="button"
                       disabled={generatingMonthlyFees || savingUpi}
                       onClick={() => void handleGenerateMonthlyFeesNow()}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <CalendarClock className="h-4 w-4 shrink-0" />
+                      {generatingMonthlyFees ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      ) : (
+                        <CalendarClock className="h-4 w-4 shrink-0" />
+                      )}
                       <span>
                         {generatingMonthlyFees
                           ? "Generating..."
@@ -2046,16 +2525,46 @@ export function OwnerDashboard({
                   <p className="text-xs text-emerald-700">
                     {computedFeeSummary.paid_count} fee(s) paid
                   </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                    <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
+                      UPI: ₹{(computedFeeSummary.upi_collected ?? 0).toLocaleString("en-IN")}
+                    </span>
+                    <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
+                      Cash: ₹{(computedFeeSummary.cash_collected ?? 0).toLocaleString("en-IN")}
+                    </span>
+                    {(computedFeeSummary.bank_collected ?? 0) > 0 && (
+                      <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
+                        Bank: ₹{(computedFeeSummary.bank_collected ?? 0).toLocaleString("en-IN")}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="rounded-2xl border border-amber-200/80 bg-amber-50/60 p-4">
-                  <span className="text-xs font-semibold text-amber-800">Total Pending</span>
-                  <p className="mt-1 text-2xl font-extrabold text-amber-950">
-                    ₹{computedFeeSummary.total_pending.toLocaleString("en-IN")}
-                  </p>
-                  <p className="text-xs text-amber-700">
-                    {computedFeeSummary.pending_count} pending •{" "}
-                    {computedFeeSummary.verification_pending_count} awaiting approval
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPendingBreakdownOpen((prev) => !prev)}
+                    aria-expanded={pendingBreakdownOpen}
+                    className="flex w-full items-start justify-between gap-2 text-left"
+                  >
+                    <div>
+                      <span className="text-xs font-semibold text-amber-800">Total Pending</span>
+                      <p className="mt-1 text-2xl font-extrabold text-amber-950">
+                        ₹{computedFeeSummary.total_pending.toLocaleString("en-IN")}
+                      </p>
+                      <p className="text-xs text-amber-700">
+                        {computedFeeSummary.pending_count} pending •{" "}
+                        {computedFeeSummary.verification_pending_count} awaiting approval
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-900">
+                      {pendingBreakdownOpen ? "Hide" : "Breakdown"}
+                      {pendingBreakdownOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                  </button>
                 </div>
                 <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
                   <span className="text-xs font-semibold text-slate-600">Quick Fee Entry</span>
@@ -2177,7 +2686,7 @@ export function OwnerDashboard({
                       <label className="block text-xs font-semibold text-slate-700">
                         Select Student ({selectableFeeStudents.length} available)
                         <select
-                          aria-label="Student Chunein"
+                          aria-label="Select Student"
                           value={feeStudentId}
                           onChange={(e) => setFeeStudentId(e.target.value)}
                           className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-indigo-500 focus:outline-none"
@@ -2329,12 +2838,121 @@ export function OwnerDashboard({
                     <button
                       type="submit"
                       disabled={savingFee}
-                      className="min-h-[44px] w-full rounded-xl bg-indigo-600 px-5 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60 sm:ml-auto sm:w-auto"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:ml-auto sm:w-auto"
                     >
+                      {savingFee && <Loader2 className="h-4 w-4 animate-spin" />}
                       {savingFee ? "Saving fee..." : feeFormMode === "bulk" ? "Generate Entire Batch Fee" : "Save Fee Record"}
                     </button>
                   </div>
                 </form>
+              )}
+
+              {/* Expandable Total Pending Breakdown */}
+              {pendingBreakdownOpen && (
+                <div className="grid grid-cols-1 gap-4 rounded-2xl border border-amber-200 bg-amber-50/40 p-4 lg:grid-cols-2">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                      Batch-Wise Pending Breakdown
+                    </h4>
+                    {pendingBreakdown.batches.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-500">No pending dues across batches.</p>
+                    ) : (
+                      <div className="mt-2 space-y-1.5">
+                        {pendingBreakdown.batches.map((b) => (
+                          <div
+                            key={b.batchName}
+                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-white px-3 py-2 text-xs"
+                          >
+                            <span className="font-semibold text-[#0F172A]">
+                              {b.batchName}{" "}
+                              <span className="text-slate-500">({b.count} invoice(s))</span>
+                            </span>
+                            <span className="font-extrabold text-amber-800">
+                              ₹{b.amount.toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                      Student-Wise Pending Breakdown
+                    </h4>
+                    {pendingBreakdown.students.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-500">All student fees are cleared.</p>
+                    ) : (
+                      <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                        {pendingBreakdown.students.map((s) => (
+                          <div
+                            key={s.studentId}
+                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-white px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#0F172A]">
+                                {s.studentName}
+                              </p>
+                              <p className="truncate text-[11px] text-slate-500">
+                                {s.batchLabel} • {s.count} pending
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-extrabold text-amber-800">
+                              ₹{s.amount.toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Batch Folder Tabs in Fees & UPI */}
+              {batches.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2.5">
+                  <span className="inline-flex items-center gap-1 px-2 text-xs font-bold text-slate-500">
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Batch Folders:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFeeFolderId("all")}
+                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                      selectedFeeFolderId === "all"
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    All Batches ({fees.length})
+                  </button>
+                  {batches.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSelectedFeeFolderId(b.id)}
+                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                        selectedFeeFolderId === b.id
+                          ? "bg-indigo-600 text-white shadow-xs"
+                          : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {b.name}
+                    </button>
+                  ))}
+                  {unassignedStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFeeFolderId("unassigned")}
+                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                        selectedFeeFolderId === "unassigned"
+                          ? "bg-indigo-600 text-white shadow-xs"
+                          : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      Unassigned
+                    </button>
+                  )}
+                </div>
               )}
 
               {/* Filter + Search */}
@@ -2478,6 +3096,11 @@ export function OwnerDashboard({
                                 {fee.receipt_number}
                               </span>
                             )}
+                            {fee.is_previous_session_due && fee.status !== "paid" && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                                Previous Session Dues{fee.session_label ? ` (${fee.session_label})` : ""}
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 break-words text-xs text-slate-700 sm:text-sm">
                             <strong className="text-[#0F172A]">
@@ -2519,44 +3142,75 @@ export function OwnerDashboard({
                             <>
                               <button
                                 type="button"
+                                disabled={updatingFeeId === fee.id}
                                 onClick={() => void handleToggleFeeStatus(fee, "paid")}
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 sm:w-auto"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                               >
-                                <CheckCircle2 className="h-4 w-4" />
-                                Approve & Mark Paid
+                                {updatingFeeId === fee.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-4 w-4" />
+                                )}
+                                {updatingFeeId === fee.id ? "Updating..." : "Approve & Mark Paid"}
                               </button>
                               <button
                                 type="button"
+                                disabled={updatingFeeId === fee.id}
                                 onClick={() => void handleToggleFeeStatus(fee, "pending")}
-                                className="min-h-[44px] w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 sm:w-auto"
+                                className="min-h-[44px] w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                               >
                                 Reject / Mark Pending
                               </button>
                             </>
                           ) : fee.status === "pending" ? (
                             <>
-                              <select
+                              <div
+                                role="group"
                                 aria-label={`Payment mode for ${fee.student_name}`}
-                                value={feeModeByRow[fee.id] || "upi"}
-                                onChange={(e) =>
-                                  setFeeModeByRow((prev) => ({
-                                    ...prev,
-                                    [fee.id]: e.target.value as PaymentMode,
-                                  }))
-                                }
-                                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 sm:w-auto"
+                                className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1"
                               >
-                                <option value="upi">UPI</option>
-                                <option value="cash">Cash</option>
-                                <option value="bank">Bank</option>
-                              </select>
+                                {(
+                                  [
+                                    { value: "upi", label: "UPI" },
+                                    { value: "cash", label: "Cash" },
+                                    { value: "bank", label: "Bank" },
+                                  ] as const
+                                ).map((opt) => {
+                                  const activeMode = (feeModeByRow[fee.id] || "upi") === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      disabled={updatingFeeId === fee.id}
+                                      onClick={() =>
+                                        setFeeModeByRow((prev) => ({
+                                          ...prev,
+                                          [fee.id]: opt.value,
+                                        }))
+                                      }
+                                      className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                                        activeMode
+                                          ? "bg-indigo-600 text-white shadow-xs"
+                                          : "text-slate-600 hover:bg-white"
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                               <button
                                 type="button"
+                                disabled={updatingFeeId === fee.id}
                                 onClick={() => void handleToggleFeeStatus(fee, "paid")}
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 sm:w-auto"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                               >
-                                <CheckCircle2 className="h-4 w-4" />
-                                Mark Paid
+                                {updatingFeeId === fee.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-4 w-4" />
+                                )}
+                                {updatingFeeId === fee.id ? "Updating..." : "Mark Paid"}
                               </button>
                               <a
                                 href={reminderUrl}
@@ -2608,10 +3262,14 @@ export function OwnerDashboard({
                               </a>
                               <button
                                 type="button"
+                                disabled={updatingFeeId === fee.id}
                                 onClick={() => void handleToggleFeeStatus(fee, "pending")}
-                                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:w-auto"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                               >
-                                Mark Pending
+                                {updatingFeeId === fee.id && (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                )}
+                                {updatingFeeId === fee.id ? "Updating..." : "Mark Pending"}
                               </button>
                             </>
                           )}
@@ -2656,6 +3314,139 @@ export function OwnerDashboard({
                 }
                 onError={(msg) => setError(msg)}
               />
+            </div>
+          ) : activeTab === "history" ? (
+            <div className="mt-4 space-y-4 md:mt-5">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <h2 className="text-base font-bold text-[#0F172A]">
+                  Academic History (Read-Only Archive)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Prior session attendance, test marks, paid fee receipts, and notices archived during batch promotions.
+                </p>
+              </div>
+              {academicHistory.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500">
+                  No archived academic sessions yet. Use "Promote / Bulk Update Batch" on any batch card at session end.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {academicHistory.map((item) => (
+                    <article
+                      key={item.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                        <div>
+                          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                            Session: {item.session_label}
+                          </span>
+                          <h3 className="mt-1.5 text-base font-bold text-[#0F172A]">
+                            {item.old_batch_name} → {item.new_batch_name}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Archived on {item.archived_at.slice(0, 10)} •{" "}
+                            {item.summary.promoted_student_count ?? 0} student(s) promoted
+                            {(item.summary.carried_dues_count ?? 0) > 0
+                              ? ` • ${item.summary.carried_dues_count} unpaid due(s) carried (₹${(item.summary.carried_dues_total ?? 0).toLocaleString("en-IN")})`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                          <h4 className="text-xs font-bold text-slate-700">
+                            Attendance Summary ({item.summary.attendance?.length ?? 0})
+                          </h4>
+                          <div className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
+                            {(item.summary.attendance ?? []).map((att) => (
+                              <div
+                                key={att.student_id}
+                                className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5"
+                              >
+                                <span className="font-semibold text-[#0F172A]">
+                                  {att.student_name}
+                                </span>
+                                <span className="font-bold text-indigo-700">
+                                  {att.percentage}% ({att.present + att.late}/{att.total})
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                          <h4 className="text-xs font-bold text-slate-700">
+                            Fee Receipts ({item.summary.fee_receipts?.length ?? 0})
+                          </h4>
+                          <div className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
+                            {(item.summary.fee_receipts ?? []).length === 0 ? (
+                              <p className="text-slate-500">No paid receipts archived.</p>
+                            ) : (
+                              (item.summary.fee_receipts ?? []).map((rcp) => (
+                                <div
+                                  key={rcp.fee_id}
+                                  className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5"
+                                >
+                                  <span className="truncate font-semibold text-[#0F172A]">
+                                    {rcp.student_name} • {rcp.receipt_number || rcp.fee_label}
+                                  </span>
+                                  <span className="shrink-0 font-bold text-emerald-700">
+                                    ₹{rcp.amount.toLocaleString("en-IN")}
+                                  </span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                          <h4 className="text-xs font-bold text-slate-700">
+                            Tests &amp; Marks ({item.summary.tests?.length ?? 0})
+                          </h4>
+                          <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs">
+                            {(item.summary.tests ?? []).length === 0 ? (
+                              <p className="text-slate-500">No test marks archived.</p>
+                            ) : (
+                              (item.summary.tests ?? []).map((t) => (
+                                <div key={t.test_id} className="rounded-lg bg-white px-2.5 py-1.5">
+                                  <p className="font-bold text-[#0F172A]">
+                                    {t.title} ({t.test_date})
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {t.marks.length} student mark(s) recorded
+                                  </p>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                          <h4 className="text-xs font-bold text-slate-700">
+                            Notices ({item.summary.notices?.length ?? 0})
+                          </h4>
+                          <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-xs">
+                            {(item.summary.notices ?? []).length === 0 ? (
+                              <p className="text-slate-500">No notices archived.</p>
+                            ) : (
+                              (item.summary.notices ?? []).map((n) => (
+                                <div key={n.notice_id} className="rounded-lg bg-white px-2.5 py-1.5">
+                                  <p className="font-bold text-[#0F172A]">{n.title}</p>
+                                  <p className="line-clamp-2 text-[11px] text-slate-500">
+                                    {n.message}
+                                  </p>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           ) : staff.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
@@ -2832,7 +3623,7 @@ export function OwnerDashboard({
             {activeModal === "batch" && (
               <form onSubmit={(e) => void handleSaveBatchSubmit(e)} className="mt-4 space-y-4">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Batch ka Naam
+                  Batch Name
                   <input
                     required
                     minLength={2}
@@ -2898,10 +3689,11 @@ export function OwnerDashboard({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   {submitting
-                    ? "Save ho raha hai..."
+                    ? "Saving..."
                     : editingBatch
                       ? "Update Batch"
                       : "Save Batch"}
@@ -2912,7 +3704,7 @@ export function OwnerDashboard({
             {activeModal === "student" && (
               <form onSubmit={(e) => void handleSaveStudentSubmit(e)} className="mt-4 space-y-3.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Student ka Naam
+                  Student Full Name
                   <input
                     required
                     minLength={2}
@@ -2987,8 +3779,7 @@ export function OwnerDashboard({
                   >
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                     <span>
-                      Student Mobile aur Parent WhatsApp Mobile ek hi number hai — alerts isi number
-                      par jayenge.
+                      Student mobile and Parent WhatsApp mobile are the same — alerts will be sent to this number.
                     </span>
                   </p>
                 )}
@@ -3035,32 +3826,58 @@ export function OwnerDashboard({
                     Select Batch
                     <select
                       value={stuBatchId}
-                      onChange={(e) => setStuBatchId(e.target.value)}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setStuBatchId(nextId);
+                        const b = batches.find((item) => item.id === nextId);
+                        if (b?.monthly_fee !== undefined && b?.monthly_fee !== null) {
+                          setStuMonthlyFee(String(b.monthly_fee));
+                        }
+                      }}
                       className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                     >
                       <option value="">No batch assigned (assign later)</option>
                       {batches.map((b) => (
                         <option key={b.id} value={b.id}>
-                          {b.name} ({b.subject})
+                          {b.name} ({b.subject}
+                          {b.monthly_fee !== undefined && b.monthly_fee !== null
+                            ? ` • ₹${b.monthly_fee}/mo`
+                            : ""}
+                          )
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
 
+                <label className="block text-xs font-semibold text-slate-700">
+                  Monthly Fee (₹) — Auto-assigned from batch (Optional Override)
+                  <input
+                    type="number"
+                    min={0}
+                    max={500000}
+                    step="1"
+                    value={stuMonthlyFee}
+                    onChange={(e) => setStuMonthlyFee(e.target.value)}
+                    placeholder="Auto from batch fee (leave blank to inherit)"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-base focus:border-indigo-500 focus:outline-none sm:text-sm"
+                  />
+                </label>
+
                 {!editingStudent && (
                   <p className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
-                    Save karne par student ke liye 4-digit Login PIN apne aap ban jayega.
+                    A 4-digit Login PIN will be generated automatically when you save.
                   </p>
                 )}
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   {submitting
-                    ? "Save ho raha hai..."
+                    ? "Saving..."
                     : editingStudent
                       ? "Update Student"
                       : "Save Student"}
@@ -3071,7 +3888,7 @@ export function OwnerDashboard({
             {activeModal === "teacher" && (
               <form onSubmit={(e) => void handleSaveTeacherSubmit(e)} className="mt-4 space-y-3.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Teacher / Staff ka Naam
+                  Teacher / Staff Full Name
                   <input
                     required
                     minLength={2}
@@ -3083,7 +3900,7 @@ export function OwnerDashboard({
                 </label>
 
                 <label className="block text-xs font-semibold text-slate-700">
-                  Email Address (Login ke liye)
+                  Email Address (for Login)
                   <input
                     required
                     type="email"
@@ -3134,7 +3951,7 @@ export function OwnerDashboard({
                         htmlFor="teach-temp-password"
                         className="block text-xs font-semibold text-slate-700"
                       >
-                        Temporary Password (Direct Login ke liye)
+                        Temporary Password (for Direct Login)
                       </label>
                       <button
                         type="button"
@@ -3169,8 +3986,7 @@ export function OwnerDashboard({
                       </button>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500">
-                      WhatsApp share par teacher ke liye ready-to-use Email/Password aur Mobile+PIN
-                      dono generate ho jayenge.
+                      Both Email/Password and Mobile + PIN login details will be ready to share via WhatsApp.
                     </p>
                   </div>
                 )}
@@ -3219,10 +4035,11 @@ export function OwnerDashboard({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[48px] w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   {submitting
-                    ? "Save ho raha hai..."
+                    ? "Saving..."
                     : editingStaff
                       ? "Save Changes"
                       : "Add Teacher"}
@@ -3380,7 +4197,7 @@ export function OwnerDashboard({
                   </div>
                   {loadingBatchDetail ? (
                     <p className="py-6 text-center text-xs text-slate-500">
-                      Attendance load ho rahi hai...
+                      Loading attendance...
                     </p>
                   ) : detailAttendance.length === 0 ? (
                     <p className="py-6 text-center text-sm text-slate-500">
@@ -3580,7 +4397,7 @@ export function OwnerDashboard({
                     <p className="text-[11px] text-slate-600">
                       {detailStudent.attendance_total
                         ? `${detailStudent.attendance_present ?? 0} / ${detailStudent.attendance_total} classes attended`
-                        : "Attendance mark hone par yahan dikhega"}
+                        : "Attendance will appear here once marked"}
                     </p>
                   </div>
 
@@ -3638,6 +4455,17 @@ export function OwnerDashboard({
                 <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
                   <button
                     type="button"
+                    onClick={() => void handleGenerateProgressCard(detailStudent)}
+                    disabled={generatingProgressCardId === detailStudent.id}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    {generatingProgressCardId === detailStudent.id
+                      ? "Preparing PDF..."
+                      : "Monthly Progress Card (PDF)"}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleCopyStudentCredentials(detailStudent)}
                     className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
@@ -3665,6 +4493,171 @@ export function OwnerDashboard({
               </div>
             );
           })()}
+        </div>
+      )}
+
+      {/* 1-Click Batch Promotion & Academic Session Archive Modal */}
+      {promotingBatch && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Promote or Bulk Update Batch"
+        >
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-[#0F172A]">
+                  Promote / Bulk Update Batch
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Update class name, fee, timing, and teacher for {promotingBatch.name} in 1 click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPromotingBatch(null)}
+                aria-label="Close promote batch modal"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handlePromoteBatchSubmit(e)} className="mt-4 space-y-3.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                New Batch / Class Name
+                <input
+                  required
+                  minLength={2}
+                  value={promoNewName}
+                  onChange={(e) => setPromoNewName(e.target.value)}
+                  placeholder="e.g. Class 9"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  New Monthly Fee (₹)
+                  <input
+                    type="number"
+                    min={0}
+                    max={500000}
+                    value={promoMonthlyFee}
+                    onChange={(e) => setPromoMonthlyFee(e.target.value)}
+                    placeholder="e.g. 2500"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Prior Session Label
+                  <input
+                    value={promoSessionLabel}
+                    onChange={(e) => setPromoSessionLabel(e.target.value)}
+                    placeholder="e.g. 2025-26"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Timing / Schedule
+                  <input
+                    value={promoSchedule}
+                    onChange={(e) => setPromoSchedule(e.target.value)}
+                    placeholder="e.g. Mon-Sat 4:00 PM"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Assigned Teacher
+                  <select
+                    value={promoTeacherKey}
+                    onChange={(e) => setPromoTeacherKey(e.target.value)}
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">Unassigned</option>
+                    {teachersOnly.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs font-semibold text-indigo-950">
+                <input
+                  type="checkbox"
+                  checked={promoArchiveSession}
+                  onChange={(e) => setPromoArchiveSession(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-indigo-300 text-indigo-600"
+                />
+                <span>
+                  Archive prior session (attendance, marks, receipts, notices) to Academic History, start new session at 0% attendance, and carry unpaid dues as "Previous Session Dues".
+                </span>
+              </label>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  Students to Promote ({promoSelectedStudentIds.length})
+                </span>
+                <div className="mt-1.5 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+                  {students.filter((s) => s.batch_ids.includes(promotingBatch.id)).length === 0 ? (
+                    <p className="text-xs text-slate-500">No students enrolled in this batch.</p>
+                  ) : (
+                    students
+                      .filter((s) => s.batch_ids.includes(promotingBatch.id))
+                      .map((s) => {
+                        const checked = promoSelectedStudentIds.includes(s.id);
+                        return (
+                          <label
+                            key={s.id}
+                            className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#0F172A]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setPromoSelectedStudentIds((prev) =>
+                                  checked ? prev.filter((id) => id !== s.id) : [...prev, s.id],
+                                )
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                            />
+                            <span>
+                              {s.full_name}
+                              {s.roll_number ? ` (#${s.roll_number})` : ""}
+                            </span>
+                          </label>
+                        );
+                      })
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={promoting}
+                  onClick={() => setPromotingBatch(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={promoting}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {promoting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {promoting ? "Promoting..." : "Confirm 1-Click Promotion"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -3697,8 +4690,9 @@ export function OwnerDashboard({
                 type="button"
                 disabled={deletingItem}
                 onClick={() => void handleConfirmDelete()}
-                className="min-h-[42px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
+                {deletingItem && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {deletingItem ? "Deleting..." : "Confirm Delete"}
               </button>
             </div>

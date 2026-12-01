@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Award, Plus } from "lucide-react";
+import { Award, Loader2, Plus } from "lucide-react";
 
+import { ConfirmationToast } from "./ConfirmationToast";
 import { createBatchTest, getBatchAttendance, listBatchTests, type OperationsSession } from "../lib/operationsClient";
+import { enqueueOfflineAction, isLikelyOfflineError } from "../lib/offlineSync";
 import type { AttendanceEntryItem, BatchItem, TestItem, TestMarkItem } from "../types/api";
 
 interface TestsMarksPanelProps {
@@ -24,6 +26,12 @@ export function TestsMarksPanel({ session, batches, onError }: TestsMarksPanelPr
   const [remarksDraft, setRemarksDraft] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!successMsg) return;
+    const timer = window.setTimeout(() => setSuccessMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [successMsg]);
 
   const activeBatch = batches.find((b) => b.id === selectedBatchId);
 
@@ -107,7 +115,26 @@ export function TestsMarksPanel({ session, batches, onError }: TestsMarksPanelPr
       setRemarksDraft({});
       setSuccessMsg("Test marks saved successfully! Students can now view their scores.");
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to save test marks. Please try again.");
+      if (isLikelyOfflineError(err)) {
+        enqueueOfflineAction({
+          kind: "test_marks",
+          instituteId: session.instituteId,
+          batchId: selectedBatchId,
+          payload: {
+            title: testTitle.trim(),
+            subject: testSubject.trim() || activeBatch?.subject || "",
+            test_date: testDate,
+            max_marks: maxVal,
+            entries,
+          },
+        });
+        setTestTitle("");
+        setMarksDraft({});
+        setRemarksDraft({});
+        setSuccessMsg("Saved offline! Test marks will auto-sync when back online.");
+      } else {
+        onError(err instanceof Error ? err.message : "Failed to save test marks. Please try again.");
+      }
     } finally {
       setSaving(false);
     }
@@ -115,6 +142,7 @@ export function TestsMarksPanel({ session, batches, onError }: TestsMarksPanelPr
 
   return (
     <section className="space-y-4">
+      <ConfirmationToast message={successMsg} onClose={() => setSuccessMsg(null)} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 shadow-2xs">
@@ -279,9 +307,10 @@ export function TestsMarksPanel({ session, batches, onError }: TestsMarksPanelPr
                 <button
                   type="submit"
                   disabled={saving || students.length === 0}
-                  className="min-h-[44px] w-full rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60 sm:w-auto"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                 >
-                  {saving ? "Saving..." : "Save Test Marks"}
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{saving ? "Saving..." : "Save Test Marks"}</span>
                 </button>
               </div>
             </form>

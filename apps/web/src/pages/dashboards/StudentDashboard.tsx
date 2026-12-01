@@ -11,9 +11,11 @@ import {
   Eye,
   EyeOff,
   FileText,
+  History,
   Home,
   IndianRupee,
   KeyRound,
+  Lock,
   Megaphone,
   MessageCircle,
   Printer,
@@ -25,10 +27,12 @@ import {
 } from "lucide-react";
 
 import { NOTICE_PRIORITY_META } from "../../components/NoticeBoardPanel";
+import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { TopBar } from "../../components/TopBar";
 import { UpiPaymentPanel } from "../../components/UpiPaymentPanel";
 import { fetchStudentOverview, submitStudentFeeProof } from "../../lib/operationsClient";
 import { printPracticePaper } from "../../lib/printPaper";
+import { printMonthlyProgressCard } from "../../lib/printProgressCard";
 import { printFeeReceipt } from "../../lib/printReceipt";
 import { buildTestResultMessage, buildWhatsAppUrl } from "../../lib/whatsapp";
 import type {
@@ -45,7 +49,7 @@ interface StudentDashboardProps {
   onSignOut: () => void;
 }
 
-type StudentTab = "overview" | "marks" | "fees" | "study";
+type StudentTab = "overview" | "marks" | "fees" | "study" | "history";
 type MaterialFilter = "all" | MaterialType;
 
 const MATERIAL_BADGE: Record<MaterialType, { label: string; tone: string }> = {
@@ -115,6 +119,43 @@ export function StudentDashboard({
     void loadOverview();
   }, [loadOverview]);
 
+  // Automatically unlock scheduled AI papers at their exact scheduled start time.
+  useEffect(() => {
+    const lockedPapers = (overview?.practice_papers ?? []).filter(
+      (p) => p.is_locked && p.lock_reason === "not_started" && p.scheduled_start_at,
+    );
+    if (lockedPapers.length === 0) {
+      return;
+    }
+
+    let minDelayMs = Infinity;
+    for (const paper of lockedPapers) {
+      const targetMs = new Date(paper.scheduled_start_at as string).getTime();
+      if (Number.isNaN(targetMs)) {
+        continue;
+      }
+      const clockOffsetMs = paper.server_now
+        ? new Date(paper.server_now).getTime() - Date.now()
+        : 0;
+      const delayMs = targetMs - (Date.now() + clockOffsetMs) + 500;
+      if (delayMs < minDelayMs) {
+        minDelayMs = delayMs;
+      }
+    }
+
+    if (!Number.isFinite(minDelayMs) || minDelayMs > 2_147_483_647) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(
+      () => {
+        void loadOverview();
+      },
+      Math.max(500, minDelayMs),
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [overview?.practice_papers, loadOverview]);
+
   const averageMarksPct = useMemo(() => {
     if (!overview || overview.marks.length === 0) {
       return null;
@@ -182,6 +223,10 @@ export function StudentDashboard({
   const totalStudyCount =
     (overview?.materials.length ?? 0) + (overview?.practice_papers?.length ?? 0);
 
+  if (overview?.portal_unavailable) {
+    return <PortalMaintenanceScreen onSignOut={onSignOut} />;
+  }
+
   return (
     <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
       <TopBar
@@ -209,7 +254,7 @@ export function StudentDashboard({
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <h1 className="truncate text-base font-extrabold tracking-tight text-[#0F172A] sm:text-xl">
                     {overview?.student_name
-                      ? `Namaste, ${overview.student_name}`
+                      ? `Welcome, ${overview.student_name}`
                       : "Student & Parent Portal"}
                   </h1>
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
@@ -246,6 +291,51 @@ export function StudentDashboard({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
+              {overview && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const marksList = overview.marks ?? [];
+                    const totalObtained = marksList.reduce((acc, m) => acc + Number(m.marks_obtained || 0), 0);
+                    const totalMax = marksList.reduce((acc, m) => acc + Number(m.max_marks || 0), 0);
+                    const overallPct = totalMax > 0 ? Math.round((totalObtained / totalMax) * 100) : null;
+                    printMonthlyProgressCard({
+                      instituteName: resolvedInstituteName || "CoachingDesk Institute",
+                      monthLabel: new Date().toLocaleDateString("en-IN", {
+                        month: "long",
+                        year: "numeric",
+                      }),
+                      studentName: overview.student_name || "Student",
+                      rollNumber: overview.roll_number || undefined,
+                      batchName:
+                        overview.batches && overview.batches.length > 0
+                          ? overview.batches.map((b) => b.name).join(", ")
+                          : overview.course || "Enrolled Batch",
+                      attendancePercentage: overview.attendance_summary?.percentage ?? null,
+                      attendancePresent:
+                        (overview.attendance_summary?.present_count ?? 0) +
+                        (overview.attendance_summary?.late_count ?? 0),
+                      attendanceTotal: overview.attendance_summary?.total_classes ?? 0,
+                      batchRank: null,
+                      totalStudentsInBatch: 0,
+                      overallMarksPercentage: overallPct,
+                      tests: marksList.map((m) => ({
+                        title: m.title,
+                        subject: m.subject || "",
+                        testDate: m.test_date,
+                        marksObtained: m.marks_obtained,
+                        maxMarks: m.max_marks,
+                        percentage: m.percentage,
+                        remarks: m.remarks || "",
+                      })),
+                    });
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 transition hover:bg-sky-100"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Progress Card (PDF)
+                </button>
+              )}
               {overview?.login_pin && (
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-xs font-bold text-emerald-900">
                   <KeyRound className="h-3.5 w-3.5 text-emerald-700" />
@@ -475,6 +565,21 @@ export function StudentDashboard({
             <BookOpen className="h-4 w-4 shrink-0" />
             <span className="truncate">Notes & AI</span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "history"}
+            onClick={() => setActiveTab("history")}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+              activeTab === "history"
+                ? "bg-emerald-600 text-white shadow-xs"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <History className="h-4 w-4 shrink-0" />
+            <span className="truncate">Academic History</span>
+          </button>
         </nav>
 
         {error && (
@@ -650,7 +755,7 @@ export function StudentDashboard({
                   <div>
                     <h2 className="text-base font-bold text-[#0F172A]">Marks Progress</h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Har test ka score aur teacher ka feedback:
+                      Your scores and teacher feedback for every test:
                     </p>
                   </div>
                   {averageMarksPct !== null && (
@@ -811,6 +916,12 @@ export function StudentDashboard({
                                   <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                                     <Receipt className="h-3 w-3" />
                                     Receipt: {fee.receipt_number}
+                                  </span>
+                                )}
+                                {fee.is_previous_session_due && fee.status !== "paid" && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                                    Previous Session Dues
+                                    {fee.session_label ? ` (${fee.session_label})` : ""}
                                   </span>
                                 )}
                               </div>
@@ -1015,7 +1126,6 @@ export function StudentDashboard({
                         </h2>
                         <p className="text-xs text-slate-500">
                           Solve practice papers assigned by your teacher and review answer keys.
-                          check 
                         </p>
                       </div>
                     </div>
@@ -1032,9 +1142,12 @@ export function StudentDashboard({
                     <div className="mt-4 space-y-4">
                       {overview.practice_papers.map((paper) => {
                         const isOpen = activePaperId === paper.id;
+                        const isLocked = Boolean(paper.is_locked);
+                        const answerKeyVisible = paper.answer_key_visible !== false;
+                        const totalQuestions = paper.question_count ?? paper.questions.length;
                         const paperSelections = selectedAnswers[paper.id] ?? {};
-                        const isChecked = Boolean(checkedPaperIds[paper.id]);
-                        const showKey = Boolean(showKeyByPaper[paper.id]);
+                        const isChecked = answerKeyVisible && Boolean(checkedPaperIds[paper.id]);
+                        const showKey = answerKeyVisible && Boolean(showKeyByPaper[paper.id]);
                         const mcqQuestions = paper.questions.filter(
                           (q) => q.question_type === "mcq",
                         );
@@ -1042,10 +1155,34 @@ export function StudentDashboard({
                           (q) => paperSelections[q.id] === q.correct_option_index,
                         ).length;
 
+                        const startDateObj = paper.scheduled_start_at
+                          ? new Date(paper.scheduled_start_at)
+                          : null;
+                        const endDateObj = paper.scheduled_end_at
+                          ? new Date(paper.scheduled_end_at)
+                          : null;
+                        const formattedStartDate = startDateObj
+                          ? startDateObj.toLocaleDateString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })
+                          : "";
+                        const formattedStartTime = startDateObj
+                          ? startDateObj.toLocaleTimeString("en-IN", {
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })
+                          : "";
+
                         return (
                           <article
                             key={paper.id}
-                            className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4"
+                            className={`rounded-2xl border p-4 ${
+                              isLocked
+                                ? "border-amber-200 bg-amber-50/40"
+                                : "border-slate-200 bg-slate-50/60"
+                            }`}
                           >
                             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                               <div className="min-w-0">
@@ -1053,8 +1190,21 @@ export function StudentDashboard({
                                   <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
                                     {PAPER_TYPE_BADGE[paper.question_type] ?? paper.question_type}
                                   </span>
+                                  {paper.paper_mode === "exam" && (
+                                    <span
+                                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                        answerKeyVisible
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : "bg-amber-100 text-amber-900"
+                                      }`}
+                                    >
+                                      {answerKeyVisible
+                                        ? "Exam Mode • Answer Key Released"
+                                        : "Exam Mode • Answer Key Hidden"}
+                                    </span>
+                                  )}
                                   <span className="text-xs font-semibold text-slate-500">
-                                    {paper.batch_name} • {paper.questions.length} Qs •{" "}
+                                    {paper.batch_name} • {totalQuestions} Qs •{" "}
                                     {paper.total_marks} Marks
                                   </span>
                                 </div>
@@ -1064,77 +1214,113 @@ export function StudentDashboard({
                                 <p className="text-xs text-slate-500">Topic: {paper.topic}</p>
                               </div>
 
-                              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    printPracticePaper({
-                                      paper,
-                                      instituteName: paper.batch_name || "CoachingDesk",
-                                      includeAnswerKey: showKey,
-                                    })
-                                  }
-                                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:w-auto"
-                                >
-                                  <Printer className="h-3.5 w-3.5" />
-                                  Print / PDF
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setActivePaperId(isOpen ? null : paper.id)}
-                                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 sm:w-auto"
-                                >
-                                  {isOpen ? "Close" : "Solve / Read Paper"}
-                                </button>
-                              </div>
+                              {!isLocked && (
+                                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      printPracticePaper({
+                                        paper,
+                                        instituteName: paper.batch_name || "CoachingDesk",
+                                        includeAnswerKey: answerKeyVisible && showKey,
+                                      })
+                                    }
+                                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:w-auto"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    Print / PDF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setActivePaperId(isOpen ? null : paper.id)}
+                                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 sm:w-auto"
+                                  >
+                                    {isOpen ? "Close" : "Solve / Read Paper"}
+                                  </button>
+                                </div>
+                              )}
                             </div>
 
-                            {isOpen && (
-                              <div className="mt-4 space-y-3 border-t border-slate-200/80 pt-4">
-                                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                                    {mcqQuestions.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setCheckedPaperIds((prev) => ({
-                                            ...prev,
-                                            [paper.id]: true,
-                                          }))
-                                        }
-                                        className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 sm:w-auto"
-                                      >
-                                        Check My MCQ Score
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setShowKeyByPaper((prev) => ({
-                                          ...prev,
-                                          [paper.id]: !showKey,
-                                        }))
-                                      }
-                                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 sm:w-auto"
-                                    >
-                                      {showKey ? (
-                                        <>
-                                          <EyeOff className="h-3.5 w-3.5" /> Hide Answer Key
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Eye className="h-3.5 w-3.5" /> Show Answer Key
-                                        </>
-                                      )}
-                                    </button>
-                                  </div>
-
-                                  {isChecked && mcqQuestions.length > 0 && (
-                                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-center text-xs font-extrabold text-emerald-900">
-                                      MCQ Score: {mcqCorrectCount} / {mcqQuestions.length}
-                                    </span>
+                            {isLocked ? (
+                              <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-white px-3.5 py-3 text-xs text-amber-950">
+                                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                                <div>
+                                  <p className="font-bold">
+                                    {paper.lock_reason === "ended" && endDateObj
+                                      ? `Test Window Closed — Ended on ${endDateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} at ${endDateObj.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`
+                                      : `Scheduled Test — Unlocks on ${formattedStartDate} at ${formattedStartTime}`}
+                                  </p>
+                                  {paper.lock_reason !== "ended" && endDateObj && (
+                                    <p className="mt-0.5 text-[11px] text-amber-800">
+                                      Closes on{" "}
+                                      {endDateObj.toLocaleDateString("en-IN", {
+                                        day: "numeric",
+                                        month: "short",
+                                        year: "numeric",
+                                      })}{" "}
+                                      at{" "}
+                                      {endDateObj.toLocaleTimeString("en-IN", {
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                      })}
+                                    </p>
                                   )}
                                 </div>
+                              </div>
+                            ) : (
+                              isOpen && (
+                                <div className="mt-4 space-y-3 border-t border-slate-200/80 pt-4">
+                                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                                    {answerKeyVisible ? (
+                                      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                                        {mcqQuestions.length > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setCheckedPaperIds((prev) => ({
+                                                ...prev,
+                                                [paper.id]: true,
+                                              }))
+                                            }
+                                            className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 sm:w-auto"
+                                          >
+                                            Check My MCQ Score
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setShowKeyByPaper((prev) => ({
+                                              ...prev,
+                                              [paper.id]: !showKey,
+                                            }))
+                                          }
+                                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 sm:w-auto"
+                                        >
+                                          {showKey ? (
+                                            <>
+                                              <EyeOff className="h-3.5 w-3.5" /> Hide Answer Key
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Eye className="h-3.5 w-3.5" /> Show Answer Key
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                                        <Lock className="h-3.5 w-3.5 text-amber-600" />
+                                        Exam Mode: Answer key is hidden until your teacher releases it.
+                                      </div>
+                                    )}
+
+                                    {answerKeyVisible && isChecked && mcqQuestions.length > 0 && (
+                                      <span className="rounded-full bg-emerald-100 px-3 py-1 text-center text-xs font-extrabold text-emerald-900">
+                                        MCQ Score: {mcqCorrectCount} / {mcqQuestions.length}
+                                      </span>
+                                    )}
+                                  </div>
 
                                 {paper.questions.map((q, idx) => {
                                   const picked = paperSelections[q.id];
@@ -1158,7 +1344,7 @@ export function StudentDashboard({
                                             const isPicked = picked === oIdx;
                                             const isCorrect = q.correct_option_index === oIdx;
                                             let tone = "border-slate-200 bg-slate-50 text-[#0F172A]";
-                                            if (isChecked || showKey) {
+                                            if (answerKeyVisible && (isChecked || showKey)) {
                                               if (isCorrect) {
                                                 tone =
                                                   "border-emerald-400 bg-emerald-50 font-bold text-emerald-900";
@@ -1191,7 +1377,7 @@ export function StudentDashboard({
                                         </div>
                                       )}
 
-                                      {(showKey || isChecked) && (
+                                      {(answerKeyVisible && (showKey || isChecked)) && (
                                         <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
                                           <p>
                                             <strong>Answer:</strong> {q.answer_key}
@@ -1207,6 +1393,7 @@ export function StudentDashboard({
                                   );
                                 })}
                               </div>
+                              )
                             )}
                           </article>
                         );
@@ -1215,6 +1402,117 @@ export function StudentDashboard({
                   )}
                 </section>
               </div>
+            )}
+
+            {/* VIEW 5: ACADEMIC HISTORY (READ-ONLY) */}
+            {activeTab === "history" && (
+              <section className="space-y-4">
+                <div className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6">
+                  <h2 className="text-base font-bold text-[#0F172A]">
+                    Academic History (Read-Only)
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Your archived attendance, test marks, fee receipts, and notices from previous academic sessions.
+                  </p>
+
+                  {!overview?.academic_history || overview.academic_history.length === 0 ? (
+                    <div className="mt-4 rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
+                      No archived academic sessions yet.
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-4">
+                      {overview.academic_history.map((item) => (
+                        <article
+                          key={item.id}
+                          className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+                            <div>
+                              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                Session: {item.session_label}
+                              </span>
+                              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">
+                                {item.old_batch_name} → {item.new_batch_name}
+                              </h3>
+                            </div>
+                            <span className="text-[11px] text-slate-500">
+                              Archived {item.archived_at.slice(0, 10)}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="rounded-xl border border-slate-200/70 bg-white p-3">
+                              <h4 className="text-xs font-bold text-slate-700">Attendance</h4>
+                              {(item.summary.attendance ?? []).length === 0 ? (
+                                <p className="mt-1 text-xs text-slate-500">No attendance recorded.</p>
+                              ) : (
+                                (item.summary.attendance ?? []).map((att) => (
+                                  <p key={att.student_id} className="mt-1 text-xs font-semibold text-indigo-700">
+                                    {att.percentage}% ({att.present + att.late}/{att.total} classes)
+                                  </p>
+                                ))
+                              )}
+                            </div>
+
+                            <div className="rounded-xl border border-slate-200/70 bg-white p-3">
+                              <h4 className="text-xs font-bold text-slate-700">
+                                Fee Receipts ({item.summary.fee_receipts?.length ?? 0})
+                              </h4>
+                              {(item.summary.fee_receipts ?? []).length === 0 ? (
+                                <p className="mt-1 text-xs text-slate-500">No paid receipts.</p>
+                              ) : (
+                                <div className="mt-1 space-y-1">
+                                  {(item.summary.fee_receipts ?? []).map((r) => (
+                                    <p key={r.fee_id} className="text-xs text-slate-700">
+                                      <strong>₹{r.amount.toLocaleString("en-IN")}</strong> •{" "}
+                                      {r.receipt_number || r.fee_label}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl border border-slate-200/70 bg-white p-3">
+                              <h4 className="text-xs font-bold text-slate-700">
+                                Test Marks ({item.summary.tests?.length ?? 0})
+                              </h4>
+                              {(item.summary.tests ?? []).length === 0 ? (
+                                <p className="mt-1 text-xs text-slate-500">No test marks.</p>
+                              ) : (
+                                <div className="mt-1 space-y-1">
+                                  {(item.summary.tests ?? []).map((t) => (
+                                    <p key={t.test_id} className="text-xs text-slate-700">
+                                      <strong>{t.title}:</strong>{" "}
+                                      {t.marks.map((m) => `${m.marks_obtained}/${m.max_marks} (${m.percentage}%)`).join(", ")}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl border border-slate-200/70 bg-white p-3">
+                              <h4 className="text-xs font-bold text-slate-700">
+                                Notices ({item.summary.notices?.length ?? 0})
+                              </h4>
+                              {(item.summary.notices ?? []).length === 0 ? (
+                                <p className="mt-1 text-xs text-slate-500">No notices.</p>
+                              ) : (
+                                <div className="mt-1 space-y-1">
+                                  {(item.summary.notices ?? []).map((n) => (
+                                    <p key={n.notice_id} className="text-xs text-slate-700">
+                                      <strong>{n.title}</strong> — {n.message}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
             )}
           </>
         )}

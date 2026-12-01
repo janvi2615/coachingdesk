@@ -58,7 +58,7 @@ class CreateStaffInviteRequest(BaseModel):
     def clean_name(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Teacher/Staff name kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Staff name must be at least 2 characters long")
         return cleaned
 
     @field_validator("email")
@@ -66,7 +66,7 @@ class CreateStaffInviteRequest(BaseModel):
     def clean_email(cls, value: str) -> str:
         cleaned = value.strip().lower()
         if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
-            raise ValueError("Valid email address enter karein")
+            raise ValueError("Please enter a valid email address")
         return cleaned
 
 
@@ -83,7 +83,7 @@ class UpdateStaffMemberRequest(BaseModel):
             return None
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Teacher/Staff name kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Staff name must be at least 2 characters long")
         return cleaned
 
 

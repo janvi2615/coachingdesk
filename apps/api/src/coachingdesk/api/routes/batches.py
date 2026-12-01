@@ -1,6 +1,7 @@
 """Batches and batch enrollment endpoints."""
 
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -16,6 +17,10 @@ from coachingdesk.db.operations_repo import (
     list_batch_students,
     list_batches,
     update_batch,
+)
+from coachingdesk.db.stage4_repo import (
+    list_academic_history,
+    promote_batch_and_archive_session,
 )
 
 router = APIRouter(prefix="/v1", tags=["batches"])
@@ -50,7 +55,7 @@ class CreateBatchRequest(BaseModel):
     def clean_required(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Kam se kam 2 characters zaroori hain")
+            raise ValueError("Must be at least 2 characters long")
         return cleaned
 
 
@@ -73,7 +78,7 @@ class UpdateBatchRequest(BaseModel):
             return None
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Kam se kam 2 characters zaroori hain")
+            raise ValueError("Must be at least 2 characters long")
         return cleaned
 
 
@@ -116,8 +121,12 @@ async def get_batches(
     ],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BatchListResponse:
-    """List all active batches in the institute."""
-    records = await list_batches(session, ctx.institute_id)
+    """List active batches in the institute (filtered to assigned teacher in teacher mode)."""
+    teacher_uid = ctx.teacher_filter_user_id
+    if teacher_uid is not None:
+        records = await list_batches(session, ctx.institute_id, teacher_user_id=teacher_uid)
+    else:
+        records = await list_batches(session, ctx.institute_id)
     return BatchListResponse(batches=[_to_batch_item(r) for r in records])
 
 
@@ -198,11 +207,16 @@ async def get_students_in_batch(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BatchStudentsResponse:
     """List students enrolled in the given batch."""
+    teacher_uid = ctx.teacher_filter_user_id
     try:
+        kwargs: dict[str, object] = {}
+        if teacher_uid is not None:
+            kwargs["teacher_user_id"] = teacher_uid
         records = await list_batch_students(
             session,
             institute_id=ctx.institute_id,
             batch_id=batch_id,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -241,3 +255,114 @@ async def add_student_to_batch(
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+class PromoteBatchRequest(BaseModel):
+    new_name: str = Field(min_length=2, max_length=120)
+    new_monthly_fee: float | None = Field(default=None, ge=0, le=500000)
+    teacher_user_id: UUID | None = None
+    teacher_name: str | None = Field(default=None, max_length=120)
+    schedule_text: str | None = Field(default=None, max_length=160)
+    student_ids: list[UUID] | None = None
+    session_label: str = Field(default="", max_length=120)
+    archive_prior_session: bool = True
+
+    @field_validator("new_name")
+    @classmethod
+    def clean_new_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("New batch/class name must be at least 2 characters long")
+        return cleaned
+
+
+class PromoteBatchResponse(BaseModel):
+    batch: BatchItem
+    promoted_student_count: int
+    archived_session_id: UUID | None = None
+    session_label: str
+    carried_dues_count: int
+    carried_dues_total: float
+
+
+class AcademicHistoryItem(BaseModel):
+    id: UUID
+    institute_id: UUID
+    batch_id: UUID | None = None
+    session_label: str
+    old_batch_name: str
+    new_batch_name: str
+    archived_at: datetime
+    summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class AcademicHistoryListResponse(BaseModel):
+    history: list[AcademicHistoryItem]
+
+
+@router.post("/batches/{batch_id}/promote", response_model=PromoteBatchResponse)
+async def promote_batch_endpoint(
+    batch_id: UUID,
+    payload: PromoteBatchRequest,
+    ctx: Annotated[InstituteContext, Depends(require_roles("owner", "admin"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PromoteBatchResponse:
+    """Promote a batch in 1 click, archive prior session data, reset attendance, and carry unpaid dues."""
+    try:
+        result = await promote_batch_and_archive_session(
+            session,
+            institute_id=ctx.institute_id,
+            batch_id=batch_id,
+            promoted_by_user_id=ctx.user.user_id,
+            new_name=payload.new_name,
+            new_monthly_fee=payload.new_monthly_fee,
+            update_monthly_fee="new_monthly_fee" in payload.model_fields_set,
+            teacher_user_id=payload.teacher_user_id,
+            teacher_name=payload.teacher_name,
+            update_teacher=(
+                "teacher_user_id" in payload.model_fields_set
+                or "teacher_name" in payload.model_fields_set
+            ),
+            schedule_text=payload.schedule_text,
+            student_ids=payload.student_ids,
+            session_label=payload.session_label,
+            archive_prior_session=payload.archive_prior_session,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return PromoteBatchResponse(
+        batch=_to_batch_item(result.batch),
+        promoted_student_count=result.promoted_student_count,
+        archived_session_id=result.archived_session_id,
+        session_label=result.session_label,
+        carried_dues_count=result.carried_dues_count,
+        carried_dues_total=result.carried_dues_total,
+    )
+
+
+@router.get("/academic-history", response_model=AcademicHistoryListResponse)
+async def get_academic_history_endpoint(
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("owner", "admin", "faculty")),
+    ],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AcademicHistoryListResponse:
+    """List read-only archived academic session history for the institute."""
+    records = await list_academic_history(session, institute_id=ctx.institute_id)
+    return AcademicHistoryListResponse(
+        history=[
+            AcademicHistoryItem(
+                id=r.id,
+                institute_id=r.institute_id,
+                batch_id=r.batch_id,
+                session_label=r.session_label,
+                old_batch_name=r.old_batch_name,
+                new_batch_name=r.new_batch_name,
+                archived_at=r.archived_at,
+                summary=r.summary,
+            )
+            for r in records
+        ]
+    )

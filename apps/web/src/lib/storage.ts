@@ -45,19 +45,19 @@ export async function uploadCoachingAsset(
   if (!allowedTypes.has(file.type) && !isPdfByName) {
     throw new Error(
       isMaterial
-        ? "Kripya sirf PDF, PNG, JPG, WEBP ya GIF file upload karein."
-        : "Kripya sirf PNG, JPG, WEBP ya GIF image upload karein.",
+        ? "Please upload only a PDF, PNG, JPG, WEBP, or GIF file."
+        : "Please upload only a PNG, JPG, WEBP, or GIF image.",
     );
   }
   if (file.size > maxBytes) {
     throw new Error(
-      isMaterial ? "File size 10 MB se kam honi chahiye." : "Image size 5 MB se kam honi chahiye.",
+      isMaterial ? "File size must be under 10 MB." : "Image size must be under 5 MB.",
     );
   }
 
   const supabase = getSupabaseClient();
   if (!supabase) {
-    throw new Error("Supabase Storage configured nahi hai.");
+    throw new Error("File storage is not configured.");
   }
 
   const safeKey = ownerKey.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "asset";
@@ -73,7 +73,7 @@ export async function uploadCoachingAsset(
     });
 
   if (uploadError) {
-    throw new Error(`File upload fail hua: ${uploadError.message}`);
+    throw new Error(`File upload failed: ${uploadError.message}`);
   }
 
   const { data } = supabase.storage
@@ -81,7 +81,7 @@ export async function uploadCoachingAsset(
     .getPublicUrl(objectPath);
 
   if (!data?.publicUrl) {
-    throw new Error("Uploaded image ka public URL nahi mil paya.");
+    throw new Error("Could not retrieve the public URL for the uploaded file.");
   }
   return data.publicUrl;
 }

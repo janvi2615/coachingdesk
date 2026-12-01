@@ -1,23 +1,31 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ErrorBanner } from "./components/ErrorBanner";
 import { LoadingScreen } from "./components/LoadingScreen";
+import { OwnerPaywallScreen } from "./components/OwnerPaywallScreen";
+import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
 import { apiStaffPinLogin, apiStudentPinLogin, createInstitute, fetchMe } from "./lib/api";
 import { getPublicEnv } from "./lib/env";
 import { getPublicInviteContext } from "./lib/operationsClient";
+import { fetchInstituteSubscription } from "./lib/subscriptionClient";
 import { getSupabaseClient } from "./lib/supabase";
 import { AuthPage, normalizeIndianPhone } from "./pages/AuthPage";
 import { InstituteSetupPage } from "./pages/InstituteSetupPage";
 import { PublicFeePayPage } from "./pages/PublicFeePayPage";
+import { SuperAdminDashboard } from "./pages/SuperAdminDashboard";
 import { OwnerDashboard } from "./pages/dashboards/OwnerDashboard";
 import { StudentDashboard } from "./pages/dashboards/StudentDashboard";
 import { TeacherDashboard } from "./pages/dashboards/TeacherDashboard";
-import type { LoginPortalTab, MeResponse } from "./types/api";
+import type { LoginPortalTab, MeResponse, StaffRole, SubscriptionStatusResponse } from "./types/api";
 
 const PORTAL_TAB_STORAGE_KEY = "coachingdesk_portal_tab";
 const SELECTED_INSTITUTE_STORAGE_KEY = "coachingdesk_selected_institute";
 const STUDENT_SESSION_STORAGE_KEY = "coachingdesk_student_session";
 const STAFF_PIN_TOKEN_STORAGE_KEY = "coachingdesk_staff_pin_token";
+const ACTIVE_ROLE_STORAGE_KEY = "coachingdesk_active_role";
+
+type AuthChannel = "supabase" | "staff_pin" | "student" | null;
+type AppRole = "owner" | "teacher" | "student";
 
 interface StoredStudentSession {
   accessToken: string;
@@ -33,6 +41,35 @@ interface QueryAutoLoginParams {
 interface TeacherInviteQueryParams {
   inviteEmail: string;
   instituteId: string;
+}
+
+function resolveMembershipAppRole(role: StaffRole): Exclude<AppRole, "student"> {
+  return role === "owner" || role === "admin" ? "owner" : "teacher";
+}
+
+function clearAllStorageKeys(): void {
+  try {
+    window.localStorage.clear();
+  } catch {
+    // Ignore storage errors.
+  }
+  try {
+    window.sessionStorage.clear();
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function writeStoredActiveRole(role: AppRole | null): void {
+  try {
+    if (role) {
+      window.localStorage.setItem(ACTIVE_ROLE_STORAGE_KEY, role);
+    } else {
+      window.localStorage.removeItem(ACTIVE_ROLE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 function readStoredPortalTab(): LoginPortalTab {
@@ -139,6 +176,10 @@ function isSignupPathname(): boolean {
 
 function readPayFeeQueryParam(): string | null {
   try {
+    const pathMatch = window.location.pathname.match(/^\/pay\/([^/]+)\/?$/);
+    if (pathMatch && pathMatch[1]) {
+      return decodeURIComponent(pathMatch[1]).trim() || null;
+    }
     const params = new URLSearchParams(window.location.search);
     const feeId = (params.get("pay_fee") ?? "").trim();
     return feeId || null;
@@ -211,6 +252,13 @@ export function App() {
   const supabase = getSupabaseClient();
 
   const [publicPayFeeId, setPublicPayFeeId] = useState<string | null>(() => readPayFeeQueryParam());
+  const [isSuperAdminRoute, setIsSuperAdminRoute] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.location.pathname.replace(/\/+$/, "") === "/super-admin";
+  });
+  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(
+    null,
+  );
   const [initialQuery] = useState<QueryAutoLoginParams | null>(() => readStudentQueryParams());
   const [initialStaffPinQuery] = useState<QueryAutoLoginParams | null>(() =>
     readStaffQueryParams(),
@@ -254,27 +302,85 @@ export function App() {
   const [autoLoginInProgress, setAutoLoginInProgress] = useState<boolean>(false);
   const [autoLoginError, setAutoLoginError] = useState<string | null>(null);
 
-  const loadMe = useCallback(async (token: string) => {
+  const authChannelRef = useRef<AuthChannel>(
+    initialQuery
+      ? "student"
+      : initialStaffPinQuery
+        ? "staff_pin"
+        : !initialTeacherInvite && readStoredStudentSession()
+          ? "student"
+          : !initialTeacherInvite && readStoredStaffPinToken()
+            ? "staff_pin"
+            : null,
+  );
+  const loadRequestSeqRef = useRef<number>(0);
+
+  const clearCachedUserState = useCallback(() => {
+    loadRequestSeqRef.current += 1;
+    setStudentSession(null);
+    setSelectedInstituteId(null);
+    setMeData(null);
+    setMeError(null);
+    setMeLoading(false);
+    setAccessToken(null);
+    setStudentPreviewRequested(false);
+    setOwnerViewAsTeacher(false);
+    setSubscriptionStatus(null);
+    setAutoLoginError(null);
+  }, []);
+
+  const clearSupabaseSessionSafely = useCallback(async () => {
+    if (!supabase) {
+      return;
+    }
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // Ignore signOut errors when offline or mocked.
+      }
+    }
+  }, [supabase]);
+
+  const loadMe = useCallback(async (token: string, expectedChannel?: AuthChannel) => {
+    const requestSeq = ++loadRequestSeqRef.current;
     setMeLoading(true);
     setMeError(null);
     try {
       const data = await fetchMe(token);
+      if (loadRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (expectedChannel && authChannelRef.current !== expectedChannel) {
+        return;
+      }
+      if (authChannelRef.current === "student") {
+        return;
+      }
       const memberships = Array.isArray(data?.memberships) ? data.memberships : [];
       setMeData({ ...data, memberships });
+      setOwnerViewAsTeacher(false);
       setSelectedInstituteId((current) => {
-        if (current && memberships.some((m) => m.institute_id === current)) {
-          return current;
-        }
-        const firstId = memberships[0]?.institute_id ?? null;
-        writeStoredInstituteId(firstId);
-        return firstId;
+        const matched = current ? memberships.find((m) => m.institute_id === current) : undefined;
+        const chosen = matched ?? memberships[0];
+        const chosenId = chosen?.institute_id ?? null;
+        writeStoredInstituteId(chosenId);
+        writeStoredActiveRole(chosen ? resolveMembershipAppRole(chosen.role) : null);
+        return chosenId;
       });
     } catch (err) {
+      if (loadRequestSeqRef.current !== requestSeq) {
+        return;
+      }
       const message =
-        err instanceof Error ? err.message : "Aapki profile load karne mein error aaya.";
+        err instanceof Error ? err.message : "Unable to load your profile. Please try again.";
       setMeError(message);
     } finally {
-      setMeLoading(false);
+      if (loadRequestSeqRef.current === requestSeq) {
+        setMeLoading(false);
+      }
     }
   }, []);
 
@@ -284,9 +390,10 @@ export function App() {
         ? null
         : readStoredStaffPinToken();
     if (storedStaffPinToken) {
+      authChannelRef.current = "staff_pin";
       setAccessToken(storedStaffPinToken);
       setAuthReady(true);
-      void loadMe(storedStaffPinToken);
+      void loadMe(storedStaffPinToken, "staff_pin");
     }
 
     if (!supabase) {
@@ -298,42 +405,62 @@ export function App() {
       if (!active) {
         return;
       }
-      if (initialQuery || initialStaffPinQuery) {
+      if (
+        initialQuery ||
+        initialStaffPinQuery ||
+        authChannelRef.current === "student" ||
+        authChannelRef.current === "staff_pin" ||
+        readStoredStudentSession() ||
+        readStoredStaffPinToken()
+      ) {
         setAuthReady(true);
         return;
       }
       const token = data.session?.access_token ?? null;
       if (token) {
+        authChannelRef.current = "supabase";
         writeStoredStaffPinToken(null);
         writeStoredStudentSession(null);
         setStudentSession(null);
+        setOwnerViewAsTeacher(false);
         setAccessToken(token);
         setAuthReady(true);
-        void loadMe(token);
+        void loadMe(token, "supabase");
         return;
       }
-      const fallbackStaffToken = readStoredStaffPinToken();
-      if (!fallbackStaffToken) {
-        setAccessToken(null);
-      }
+      setAccessToken(null);
       setAuthReady(true);
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (
+        initialQuery ||
+        initialStaffPinQuery ||
+        authChannelRef.current === "student" ||
+        authChannelRef.current === "staff_pin" ||
+        readStoredStudentSession() ||
+        readStoredStaffPinToken()
+      ) {
+        return;
+      }
       const token = session?.access_token ?? null;
-      if (token) {
+      if (token && event !== "SIGNED_OUT") {
+        authChannelRef.current = "supabase";
         writeStoredStaffPinToken(null);
         writeStoredStudentSession(null);
         setStudentSession(null);
+        setOwnerViewAsTeacher(false);
         setAccessToken(token);
         setAuthReady(true);
-        void loadMe(token);
-      } else if (!readStoredStaffPinToken()) {
+        void loadMe(token, "supabase");
+      } else {
+        authChannelRef.current = null;
         setAccessToken(null);
         setAuthReady(true);
         setMeData(null);
         setMeError(null);
         setStudentPreviewRequested(false);
+        setOwnerViewAsTeacher(false);
       }
     });
 
@@ -348,34 +475,42 @@ export function App() {
       const normalizedPhone = normalizeIndianPhone(phone) ?? phone.trim();
       const cleanedPin = pin.replace(/\D/g, "").slice(0, 4);
       const res = await apiStaffPinLogin(normalizedPhone, cleanedPin);
+      authChannelRef.current = "staff_pin";
+      await clearSupabaseSessionSafely();
+      clearAllStorageKeys();
+      clearCachedUserState();
       writeStoredPortalTab("staff");
       setPortalTab("staff");
-      writeStoredStudentSession(null);
-      setStudentSession(null);
+      writeStoredActiveRole("teacher");
       writeStoredStaffPinToken(res.access_token);
       setAccessToken(res.access_token);
-      await loadMe(res.access_token);
+      await loadMe(res.access_token, "staff_pin");
     },
-    [loadMe],
+    [clearCachedUserState, clearSupabaseSessionSafely, loadMe],
   );
 
-  const handleStudentPinLogin = useCallback(async (phone: string, pin: string) => {
-    const normalizedPhone = normalizeIndianPhone(phone) ?? phone.trim();
-    const cleanedPin = pin.replace(/\D/g, "").slice(0, 4);
-    const res = await apiStudentPinLogin(normalizedPhone, cleanedPin);
-    const nextSession: StoredStudentSession = {
-      accessToken: res.access_token,
-      phoneE164: res.student.phone_e164,
-      studentName: res.student.full_name,
-    };
-    writeStoredPortalTab("student");
-    setPortalTab("student");
-    writeStoredStaffPinToken(null);
-    writeStoredStudentSession(nextSession);
-    setStudentSession(nextSession);
-    setAccessToken(null);
-    setMeData(null);
-  }, []);
+  const handleStudentPinLogin = useCallback(
+    async (phone: string, pin: string) => {
+      const normalizedPhone = normalizeIndianPhone(phone) ?? phone.trim();
+      const cleanedPin = pin.replace(/\D/g, "").slice(0, 4);
+      const res = await apiStudentPinLogin(normalizedPhone, cleanedPin);
+      const nextSession: StoredStudentSession = {
+        accessToken: res.access_token,
+        phoneE164: res.student.phone_e164,
+        studentName: res.student.full_name,
+      };
+      authChannelRef.current = "student";
+      await clearSupabaseSessionSafely();
+      clearAllStorageKeys();
+      clearCachedUserState();
+      writeStoredPortalTab("student");
+      setPortalTab("student");
+      writeStoredActiveRole("student");
+      writeStoredStudentSession(nextSession);
+      setStudentSession(nextSession);
+    },
+    [clearCachedUserState, clearSupabaseSessionSafely],
+  );
 
   useEffect(() => {
     if (!initialStaffPinQuery) {
@@ -486,6 +621,10 @@ export function App() {
     setSelectedInstituteId(instituteId);
     setOwnerViewAsTeacher(false);
     writeStoredInstituteId(instituteId);
+    const nextMembership = meData?.memberships.find((m) => m.institute_id === instituteId);
+    if (nextMembership) {
+      writeStoredActiveRole(resolveMembershipAppRole(nextMembership.role));
+    }
   }
 
   async function handleSubmitStaffAuth(params: {
@@ -494,49 +633,50 @@ export function App() {
     password: string;
   }) {
     if (!supabase) {
-      throw new Error("Supabase configuration missing hai.");
+      throw new Error("Authentication service is not configured. Please check your setup.");
     }
+    clearAllStorageKeys();
+    clearCachedUserState();
+    authChannelRef.current = "supabase";
     handlePortalTabChange("staff");
 
-    if (params.mode === "signup") {
-      const { data, error } = await supabase.auth.signUp({
+    try {
+      if (params.mode === "signup") {
+        const { data, error } = await supabase.auth.signUp({
+          email: params.email,
+          password: params.password,
+        });
+        if (error) {
+          throw new Error(error.message);
+        }
+        if (!data.session) {
+          authChannelRef.current = null;
+          return { needsEmailConfirmation: true };
+        }
+        return;
+      }
+
+      const { error } = await supabase.auth.signInWithPassword({
         email: params.email,
         password: params.password,
       });
       if (error) {
         throw new Error(error.message);
       }
-      if (!data.session) {
-        return { needsEmailConfirmation: true };
-      }
-      return;
-    }
-
-    const { error } = await supabase.auth.signInWithPassword({
-      email: params.email,
-      password: params.password,
-    });
-    if (error) {
-      throw new Error(error.message);
+    } catch (err) {
+      authChannelRef.current = null;
+      throw err;
     }
   }
 
   async function handleSignOut() {
+    authChannelRef.current = null;
     clearUrlQueryParams();
-    writeStoredStudentSession(null);
-    writeStoredStaffPinToken(null);
-    writeStoredInstituteId(null);
-    setStudentSession(null);
-    setSelectedInstituteId(null);
-    setMeData(null);
-    setMeError(null);
-    setAccessToken(null);
-    setStudentPreviewRequested(false);
-    setOwnerViewAsTeacher(false);
-    setAutoLoginError(null);
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    clearAllStorageKeys();
+    clearCachedUserState();
+    setPortalTab("staff");
+    await clearSupabaseSessionSafely();
+    clearAllStorageKeys();
   }
 
   async function handleCreateInstitute(payload: { name: string; slug: string }) {
@@ -555,6 +695,28 @@ export function App() {
     });
     handleSelectInstitute(created.institute.institute_id);
   }
+
+  const activeInstituteIdForSub =
+    meData?.memberships.find((m) => m.institute_id === selectedInstituteId)?.institute_id ??
+    meData?.memberships[0]?.institute_id ??
+    null;
+
+  const refreshSubscription = useCallback(async () => {
+    if (!accessToken || !activeInstituteIdForSub) {
+      setSubscriptionStatus(null);
+      return;
+    }
+    try {
+      const sub = await fetchInstituteSubscription(accessToken, activeInstituteIdForSub);
+      setSubscriptionStatus(sub);
+    } catch {
+      // Keep workspace usable if subscription endpoint is unreachable in legacy/mock setups
+    }
+  }, [accessToken, activeInstituteIdForSub]);
+
+  useEffect(() => {
+    void refreshSubscription();
+  }, [refreshSubscription]);
 
   if (publicPayFeeId) {
     return (
@@ -575,6 +737,7 @@ export function App() {
   if (studentSession) {
     return (
       <StudentDashboard
+        key={`student:${studentSession.phoneE164}`}
         userEmail={studentSession.phoneE164}
         accessToken={studentSession.accessToken}
         onSignOut={() => void handleSignOut()}
@@ -610,6 +773,22 @@ export function App() {
     );
   }
 
+  if (isSuperAdminRoute) {
+    return (
+      <SuperAdminDashboard
+        userEmail={meData?.user.email ?? null}
+        accessToken={accessToken}
+        onExitSuperAdmin={() => {
+          setIsSuperAdminRoute(false);
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", "/");
+          }
+        }}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
   if (meLoading && !meData) {
     return <LoadingScreen message="Loading your coaching workspace..." />;
   }
@@ -630,14 +809,13 @@ export function App() {
   }
 
   if (meData.memberships.length === 0) {
-    if (portalTab === "student" || studentPreviewRequested) {
+    if (studentPreviewRequested) {
       return (
         <StudentDashboard
+          key={`preview:${meData.user.id}`}
           userEmail={meData.user.email}
           accessToken={accessToken}
-          onBackToSetup={
-            studentPreviewRequested ? () => setStudentPreviewRequested(false) : undefined
-          }
+          onBackToSetup={() => setStudentPreviewRequested(false)}
           onSignOut={() => void handleSignOut()}
         />
       );
@@ -657,17 +835,44 @@ export function App() {
   const activeMembership =
     meData.memberships.find((m) => m.institute_id === selectedInstituteId) ??
     meData.memberships[0];
+  const resolvedRole = resolveMembershipAppRole(activeMembership.role);
 
-  if (activeMembership.role === "owner" || activeMembership.role === "admin") {
+  if (
+    subscriptionStatus &&
+    subscriptionStatus.institute_id === activeMembership.institute_id &&
+    subscriptionStatus.is_blocked
+  ) {
+    if (resolvedRole === "owner") {
+      return (
+        <OwnerPaywallScreen
+          instituteId={activeMembership.institute_id}
+          instituteName={activeMembership.institute_name}
+          accessToken={accessToken}
+          subscription={subscriptionStatus}
+          onUnlocked={(updated) => setSubscriptionStatus(updated)}
+          onRefreshStatus={refreshSubscription}
+          onSignOut={() => void handleSignOut()}
+        />
+      );
+    }
+    return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+  }
+
+  if (resolvedRole === "owner") {
     if (ownerViewAsTeacher) {
       return (
         <TeacherDashboard
+          key={`owner-teacher:${meData.user.id}:${activeMembership.institute_id}`}
+          currentUserId={meData.user.id}
           userEmail={meData.user.email}
           accessToken={accessToken}
           memberships={meData.memberships}
           activeMembership={activeMembership}
           onSelectInstitute={handleSelectInstitute}
-          onSwitchToOwnerView={() => setOwnerViewAsTeacher(false)}
+          onSwitchToOwnerView={() => {
+            setOwnerViewAsTeacher(false);
+            writeStoredActiveRole("owner");
+          }}
           onSignOut={() => void handleSignOut()}
         />
       );
@@ -675,12 +880,23 @@ export function App() {
 
     return (
       <OwnerDashboard
+        key={`owner:${meData.user.id}:${activeMembership.institute_id}`}
         userEmail={meData.user.email}
         accessToken={accessToken}
         memberships={meData.memberships}
         activeMembership={activeMembership}
         onSelectInstitute={handleSelectInstitute}
-        onSwitchToTeacherView={() => setOwnerViewAsTeacher(true)}
+        onSwitchToTeacherView={() => {
+          setOwnerViewAsTeacher(true);
+          writeStoredActiveRole("teacher");
+        }}
+        trialDaysRemaining={
+          subscriptionStatus &&
+          subscriptionStatus.institute_id === activeMembership.institute_id &&
+          subscriptionStatus.status === "trialing"
+            ? subscriptionStatus.days_remaining
+            : null
+        }
         onSignOut={() => void handleSignOut()}
       />
     );
@@ -688,6 +904,8 @@ export function App() {
 
   return (
     <TeacherDashboard
+      key={`teacher:${meData.user.id}:${activeMembership.institute_id}`}
+      currentUserId={meData.user.id}
       userEmail={meData.user.email}
       accessToken={accessToken}
       memberships={meData.memberships}

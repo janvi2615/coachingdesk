@@ -1,4 +1,9 @@
-import type { GeneratedPaperItem, PublishedPaperItem, QuestionTypeChoice } from "../types/api";
+import type {
+  GeneratedPaperItem,
+  PublishedPaperItem,
+  QuestionTypeChoice,
+  StudentPracticePaperItem,
+} from "../types/api";
 
 const TYPE_LABELS: Record<QuestionTypeChoice, string> = {
   mcq: "MCQ Objective",
@@ -22,16 +27,21 @@ export type PrintPaperMode = "combined" | "paper_only" | "answer_key_only";
  * Supports separate Question Paper PDF, Answer Key & Solutions PDF, or Combined mode.
  */
 export function printPracticePaper(params: {
-  paper: GeneratedPaperItem | PublishedPaperItem;
+  paper: GeneratedPaperItem | PublishedPaperItem | StudentPracticePaperItem;
   instituteName: string;
   includeAnswerKey?: boolean;
   mode?: PrintPaperMode;
 }): void {
   const { paper, instituteName, includeAnswerKey = false, mode } = params;
-  const resolvedMode: PrintPaperMode =
-    mode ?? (includeAnswerKey ? "combined" : "paper_only");
+  const studentPaper = paper as StudentPracticePaperItem;
+  const keyAllowed =
+    studentPaper.answer_key_visible !== false && !studentPaper.is_locked;
+  const resolvedMode: PrintPaperMode = !keyAllowed
+    ? "paper_only"
+    : (mode ?? (includeAnswerKey ? "combined" : "paper_only"));
   const showQuestions = resolvedMode !== "answer_key_only";
-  const showAnswerKey = resolvedMode === "combined" || resolvedMode === "answer_key_only";
+  const showAnswerKey =
+    keyAllowed && (resolvedMode === "combined" || resolvedMode === "answer_key_only");
 
   const win = window.open("", "_blank", "width=900,height=700");
   if (!win) {

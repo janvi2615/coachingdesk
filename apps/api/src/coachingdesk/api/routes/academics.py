@@ -41,7 +41,7 @@ class CreateTestRequest(BaseModel):
     def clean_title(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Test ka naam kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Test name must be at least 2 characters long")
         return cleaned
 
 
@@ -96,7 +96,7 @@ class CreateMaterialRequest(BaseModel):
     def clean_title(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Title kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Title must be at least 2 characters long")
         return cleaned
 
 
@@ -135,8 +135,17 @@ async def get_tests(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BatchTestsResponse:
     """List tests and marks for a batch."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
-        records = await list_batch_tests(session, institute_id=ctx.institute_id, batch_id=batch_id)
+        records = await list_batch_tests(
+            session,
+            institute_id=ctx.institute_id,
+            batch_id=batch_id,
+            **kwargs,  # type: ignore[arg-type]
+        )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return BatchTestsResponse(tests=[_to_test_item(r) for r in records])
@@ -161,8 +170,12 @@ async def add_test_and_marks(
         if entry.marks_obtained > payload.max_marks:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Marks obtained max_marks se zyada nahi ho sakte",
+                detail="Marks obtained cannot exceed maximum marks",
             )
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         record = await create_test_with_marks(
             session,
@@ -174,6 +187,7 @@ async def add_test_and_marks(
             test_date=payload.test_date,
             max_marks=payload.max_marks,
             entries=[(e.student_id, e.marks_obtained, e.remarks) for e in payload.entries],
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -190,11 +204,16 @@ async def get_materials(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BatchMaterialsResponse:
     """List study materials for a batch."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         records = await list_batch_materials(
             session,
             institute_id=ctx.institute_id,
             batch_id=batch_id,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -229,6 +248,10 @@ async def add_material(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CreateMaterialResponse:
     """Publish notes, sample paper, or homework for a batch."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         record = await create_study_material(
             session,
@@ -239,6 +262,7 @@ async def add_material(
             material_type=payload.material_type,
             description=payload.description,
             resource_url=payload.resource_url,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -265,11 +289,16 @@ async def remove_material(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     """Delete a study material item."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
     try:
         await delete_study_material(
             session,
             institute_id=ctx.institute_id,
             material_id=material_id,
+            **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

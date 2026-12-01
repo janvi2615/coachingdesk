@@ -1512,6 +1512,105 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                     "CREATE INDEX IF NOT EXISTS idx_tests_inst_batch "
                     "ON tests (institute_id, batch_id)"
                 ),
+                # Step 4: Student monthly_fee override, previous session dues, academic history
+                "ALTER TABLE students ADD COLUMN IF NOT EXISTS monthly_fee NUMERIC(10, 2)",
+                (
+                    "ALTER TABLE student_fees "
+                    "ADD COLUMN IF NOT EXISTS is_previous_session_due BOOLEAN NOT NULL DEFAULT FALSE, "
+                    "ADD COLUMN IF NOT EXISTS session_label TEXT NOT NULL DEFAULT ''"
+                ),
+                """
+                CREATE TABLE IF NOT EXISTS academic_session_archives (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+                    batch_id UUID,
+                    session_label TEXT NOT NULL CHECK (char_length(btrim(session_label)) BETWEEN 1 AND 120),
+                    old_batch_name TEXT NOT NULL DEFAULT '',
+                    new_batch_name TEXT NOT NULL DEFAULT '',
+                    archived_by_user_id UUID,
+                    archived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    summary_json JSONB NOT NULL DEFAULT '{}'::jsonb
+                )
+                """,
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_academic_session_archives_inst "
+                    "ON academic_session_archives (institute_id, archived_at DESC)"
+                ),
+                "ALTER TABLE academic_session_archives ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE academic_session_archives FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS academic_session_archives_tenant_policy ON academic_session_archives",
+                """
+                CREATE POLICY academic_session_archives_tenant_policy
+                    ON academic_session_archives
+                    FOR ALL
+                    USING (
+                        institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid
+                        OR EXISTS (
+                            SELECT 1
+                            FROM students AS s
+                            WHERE s.institute_id = academic_session_archives.institute_id
+                              AND (
+                                  s.user_id = NULLIF(current_setting('app.user_id', TRUE), '')::uuid
+                                  OR s.phone_e164 = NULLIF(current_setting('app.user_phone', TRUE), '')
+                              )
+                        )
+                    )
+                    WITH CHECK (
+                        institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid
+                    )
+                """,
+                # Step 3: AI Paper Exam Mode, Answer Key Release, and Scheduled Time-Lock
+                (
+                    "ALTER TABLE ai_practice_papers "
+                    "ADD COLUMN IF NOT EXISTS paper_mode TEXT NOT NULL DEFAULT 'practice', "
+                    "ADD COLUMN IF NOT EXISTS answer_key_released BOOLEAN NOT NULL DEFAULT FALSE, "
+                    "ADD COLUMN IF NOT EXISTS scheduled_start_at TIMESTAMPTZ, "
+                    "ADD COLUMN IF NOT EXISTS scheduled_end_at TIMESTAMPTZ"
+                ),
+                """
+                DO $$
+                DECLARE
+                    constraint_row RECORD;
+                BEGIN
+                    FOR constraint_row IN
+                        SELECT conname
+                        FROM pg_constraint
+                        WHERE conrelid = 'ai_practice_papers'::regclass
+                          AND contype = 'c'
+                          AND pg_get_constraintdef(oid) ILIKE '%paper_mode%'
+                    LOOP
+                        EXECUTE format(
+                            'ALTER TABLE ai_practice_papers DROP CONSTRAINT %I',
+                            constraint_row.conname
+                        );
+                    END LOOP;
+
+                    ALTER TABLE ai_practice_papers
+                        ADD CONSTRAINT ai_practice_papers_paper_mode_check
+                        CHECK (paper_mode IN ('practice', 'exam'));
+
+                    FOR constraint_row IN
+                        SELECT conname
+                        FROM pg_constraint
+                        WHERE conrelid = 'ai_practice_papers'::regclass
+                          AND contype = 'c'
+                          AND pg_get_constraintdef(oid) ILIKE '%scheduled_end_at%'
+                    LOOP
+                        EXECUTE format(
+                            'ALTER TABLE ai_practice_papers DROP CONSTRAINT %I',
+                            constraint_row.conname
+                        );
+                    END LOOP;
+
+                    ALTER TABLE ai_practice_papers
+                        ADD CONSTRAINT ai_practice_papers_schedule_window_check
+                        CHECK (
+                            scheduled_end_at IS NULL
+                            OR scheduled_start_at IS NULL
+                            OR scheduled_end_at > scheduled_start_at
+                        );
+                END $$
+                """,
             ]
             for sql in statements:
                 await session.execute(text(sql))
@@ -1547,6 +1646,7 @@ async def set_rls_context(
     user_phone: str | None = None,
     public_fee_id: UUID | None = None,
     public_invite_institute_id: UUID | None = None,
+    super_admin: bool = False,
 ) -> None:
     """Bind user, optional institute/student, email, phone, and public IDs to the transaction."""
     # `is_local=true` ensures settings vanish automatically when the transaction ends.
@@ -1583,4 +1683,8 @@ async def set_rls_context(
         await session.execute(
             text("SELECT set_config('app.public_invite_institute_id', :inst_id, true)"),
             {"inst_id": str(public_invite_institute_id)},
+        )
+    if super_admin:
+        await session.execute(
+            text("SELECT set_config('app.super_admin', 'true', true)"),
         )

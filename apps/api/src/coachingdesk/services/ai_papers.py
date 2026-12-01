@@ -734,6 +734,6 @@ async def generate_practice_paper(
                 break
 
     raise AiPaperGenerationError(
-        f"Gemini AI question generation abhi fail ho gaya ({last_error}). "
-        "Kripya kuch seconds baad dobara try karein."
+        f"AI question generation failed ({last_error}). "
+        "Please try again in a few seconds."
     )

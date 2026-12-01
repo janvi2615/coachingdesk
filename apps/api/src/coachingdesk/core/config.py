@@ -49,6 +49,21 @@ class Settings(BaseSettings):
     jwks_cache_ttl_seconds: int = 300
     database_url: SecretStr | None = None
     gemini_api_key: SecretStr | None = Field(default=None)
+    super_admin_emails: str = ""
+    razorpay_key_id: str | None = None
+    razorpay_key_secret: SecretStr | None = None
+    razorpay_webhook_secret: SecretStr | None = None
+    platform_upi_id: str = "coachingdesk@upi"
+    subscription_monthly_price_inr: int = 499
+    subscription_yearly_price_inr: int = 4999
+
+    @property
+    def super_admin_email_set(self) -> frozenset[str]:
+        return frozenset(
+            email.strip().lower()
+            for email in self.super_admin_emails.split(",")
+            if email.strip()
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

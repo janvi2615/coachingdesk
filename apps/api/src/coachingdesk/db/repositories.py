@@ -1,14 +1,14 @@
 """Database queries for institutes and user memberships."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coachingdesk.db.models import Institute, InstituteMembership
+from coachingdesk.db.models import Institute, InstituteMembership, InstituteSubscription
 
 
 class DuplicateInstituteSlugError(Exception):
@@ -134,6 +134,23 @@ async def create_institute_with_owner(
         raise DuplicateInstituteSlugError from exc
 
     session.add(membership)
+    subscription = InstituteSubscription(
+        id=uuid4(),
+        institute_id=institute_id,
+        plan_code="trial_60d",
+        status="trialing",
+        trial_started_at=now,
+        trial_ends_at=now + timedelta(days=60),
+        current_period_ends_at=None,
+        manual_lock=False,
+        razorpay_customer_id="",
+        razorpay_subscription_id="",
+        last_payment_id="",
+        notes="",
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(subscription)
     await session.flush()
     return MembershipRecord(
         institute_id=institute_id,

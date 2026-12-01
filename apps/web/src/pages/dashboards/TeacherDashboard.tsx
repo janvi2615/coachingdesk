@@ -10,6 +10,9 @@ import {
   Eye,
   EyeOff,
   FileText,
+  KeyRound,
+  Loader2,
+  Lock,
   Megaphone,
   MessageCircle,
   Pencil,
@@ -23,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 
+import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { TopBar } from "../../components/TopBar";
 import {
@@ -38,11 +42,17 @@ import {
   listBatchTests,
   listNotices,
   publishBatchAiPaper,
+  releaseAiPaperAnswerKey,
   saveBatchAttendance,
 } from "../../lib/operationsClient";
 import { printPracticePaper } from "../../lib/printPaper";
 import { uploadCoachingAsset } from "../../lib/storage";
 import { buildAbsenteeAlertMessage, buildWhatsAppUrl } from "../../lib/whatsapp";
+import {
+  enqueueOfflineAction,
+  flushOfflineQueue,
+  isLikelyOfflineError,
+} from "../../lib/offlineSync";
 import type {
   AttendanceEntryItem,
   AttendanceStatus,
@@ -52,6 +62,7 @@ import type {
   MaterialType,
   NoticeItem,
   PaperDifficulty,
+  PaperMode,
   PublishedPaperItem,
   QuestionTypeChoice,
   StudyMaterialItem,
@@ -59,6 +70,7 @@ import type {
 } from "../../types/api";
 
 interface TeacherDashboardProps {
+  currentUserId?: string;
   userEmail: string | null;
   accessToken: string | null;
   memberships: InstituteMembership[];
@@ -96,6 +108,7 @@ function todayIso(): string {
 }
 
 export function TeacherDashboard({
+  currentUserId,
   userEmail,
   accessToken,
   memberships,
@@ -104,7 +117,7 @@ export function TeacherDashboard({
   onSwitchToOwnerView,
   onSignOut,
 }: TeacherDashboardProps) {
-  const title = STAFF_TITLES[activeMembership.role] ?? "Staff Workspace";
+  const title = STAFF_TITLES[activeMembership.role] ?? "Teacher Workspace";
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
@@ -112,6 +125,9 @@ export function TeacherDashboard({
   const [loadingBatches, setLoadingBatches] = useState<boolean>(true);
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
+  const [deletingPaperId, setDeletingPaperId] = useState<string | null>(null);
 
   // Attendance state
   const [attendanceDate, setAttendanceDate] = useState<string>(todayIso);
@@ -119,6 +135,7 @@ export function TeacherDashboard({
   const [savingAttendance, setSavingAttendance] = useState<boolean>(false);
   const [attendanceSavedMessage, setAttendanceSavedMessage] = useState<string | null>(null);
   const [savedAbsentees, setSavedAbsentees] = useState<AttendanceEntryItem[]>([]);
+  const [sentAlertStudentIds, setSentAlertStudentIds] = useState<Record<string, boolean>>({});
 
   // Marks state
   const [tests, setTests] = useState<TestItem[]>([]);
@@ -159,11 +176,17 @@ export function TeacherDashboard({
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [showDraftAnswerKey, setShowDraftAnswerKey] = useState<boolean>(true);
   const [aiStatusMsg, setAiStatusMsg] = useState<string | null>(null);
+  const [publishPaperMode, setPublishPaperMode] = useState<PaperMode>("practice");
+  const [publishScheduleMode, setPublishScheduleMode] = useState<"anytime" | "scheduled">("anytime");
+  const [publishStartAt, setPublishStartAt] = useState<string>("");
+  const [publishEndAt, setPublishEndAt] = useState<string>("");
+  const [releasingKeyPaperId, setReleasingKeyPaperId] = useState<string | null>(null);
 
   const session = useMemo(
     () => ({
       accessToken,
       instituteId: activeMembership.institute_id,
+      teacherMode: true,
     }),
     [accessToken, activeMembership.institute_id],
   );
@@ -178,6 +201,16 @@ export function TeacherDashboard({
     timestamp: number;
   }
   const batchCacheRef = useRef<Map<string, BatchCacheItem>>(new Map());
+
+  useEffect(() => {
+    batchCacheRef.current.clear();
+  }, [session, currentUserId]);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
 
   // Prefetch helper for background batch caching
   const prefetchBatch = useCallback(
@@ -209,16 +242,19 @@ export function TeacherDashboard({
     setLoadingBatches(true);
     setError(null);
     try {
-      const list = await listBatches(session);
-      setBatches(list);
-      const initialBatchId = list[0]?.id ?? "";
+      const rawList = await listBatches(session);
+      const assignedList = currentUserId
+        ? rawList.filter((b) => b.teacher_user_id === currentUserId)
+        : rawList.filter((b) => Boolean(b.teacher_user_id));
+      setBatches(assignedList);
+      const initialBatchId = assignedList[0]?.id ?? "";
       setSelectedBatchId((current) =>
-        current && list.some((b) => b.id === current) ? current : initialBatchId,
+        current && assignedList.some((b) => b.id === current) ? current : initialBatchId,
       );
-      // Immediately prefetch first 3 batches in background for instant tab/batch switching
-      if (list.length > 0) {
+      // Immediately prefetch first 3 assigned batches in background for instant tab/batch switching
+      if (assignedList.length > 0) {
         const today = todayIso();
-        list.slice(0, 3).forEach((b) => {
+        assignedList.slice(0, 3).forEach((b) => {
           void prefetchBatch(b.id, today);
         });
       }
@@ -227,7 +263,7 @@ export function TeacherDashboard({
     } finally {
       setLoadingBatches(false);
     }
-  }, [session, prefetchBatch]);
+  }, [session, currentUserId, prefetchBatch]);
 
   useEffect(() => {
     void loadBatches();
@@ -384,15 +420,51 @@ export function TeacherDashboard({
       if (cached) {
         batchCacheRef.current.set(cacheKey, { ...cached, attendance: saved.entries });
       }
+      setToastMessage(
+        confirmedAbsentees.length > 0
+          ? `Attendance saved! ${confirmedAbsentees.length} student${confirmedAbsentees.length === 1 ? "" : "s"} marked absent.`
+          : "Attendance saved! All students marked present.",
+      );
     } catch (err) {
-      // Rollback on failure
-      setAttendanceEntries(previousEntries);
-      setAttendanceSavedMessage(null);
-      setError(err instanceof Error ? err.message : "Failed to save attendance. Please try again.");
+      if (isLikelyOfflineError(err)) {
+        enqueueOfflineAction({
+          kind: "attendance",
+          instituteId: activeMembership.institute_id,
+          batchId: selectedBatchId,
+          payload: {
+            attendance_date: attendanceDate,
+            entries: attendanceEntries.map((e) => ({
+              student_id: e.student_id,
+              status: e.status,
+            })),
+          },
+        });
+        setAttendanceSavedMessage(
+          "You are offline — attendance has been saved locally and will auto-sync when back online.",
+        );
+        setToastMessage("Saved offline! Will sync automatically once connected.");
+      } else {
+        // Rollback on server validation/permission failure
+        setAttendanceEntries(previousEntries);
+        setAttendanceSavedMessage(null);
+        setError(err instanceof Error ? err.message : "Failed to save attendance. Please try again.");
+      }
     } finally {
       setSavingAttendance(false);
     }
   }
+
+  useEffect(() => {
+    const onOnline = () => {
+      void flushOfflineQueue(session).then((res) => {
+        if (res.synced > 0) {
+          setToastMessage(`Synced ${res.synced} offline record(s) to CoachingDesk.`);
+        }
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [session]);
 
   async function handleSaveTestSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -437,6 +509,7 @@ export function TeacherDashboard({
       setMarksDraft({});
       setRemarksDraft({});
       setShowTestForm(false);
+      setToastMessage("Test marks saved successfully!");
       await loadBatchData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save test marks. Please try again.");
@@ -485,6 +558,7 @@ export function TeacherDashboard({
         }
       }
       setMaterialNotice(`"${file.name}" uploaded successfully! Click Publish to share with students.`);
+      setToastMessage(`"${file.name}" uploaded successfully!`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to upload file. Please try again.");
     } finally {
@@ -511,6 +585,7 @@ export function TeacherDashboard({
       setMatUrl("");
       setUploadedMaterialName("");
       setMaterialNotice("Study material published to batch successfully!");
+      setToastMessage("Study material published successfully!");
       await loadBatchData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to publish notes. Please try again.");
@@ -520,11 +595,16 @@ export function TeacherDashboard({
   }
 
   async function handleDeleteMaterial(materialId: string) {
+    setDeletingMaterialId(materialId);
+    setError(null);
     try {
       await deleteMaterial(session, materialId);
+      setToastMessage("Study material deleted.");
       await loadBatchData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete material. Please try again.");
+    } finally {
+      setDeletingMaterialId(null);
     }
   }
 
@@ -550,6 +630,7 @@ export function TeacherDashboard({
       setGeneratedDraft(paper);
       setEditingQuestionId(null);
       setShowDraftAnswerKey(true);
+      setToastMessage("Question paper and answer key generated!");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate question paper. Please try again.");
     } finally {
@@ -583,16 +664,52 @@ export function TeacherDashboard({
     if (!selectedBatchId || !generatedDraft) {
       return;
     }
+
+    let scheduledStartIso: string | null = null;
+    let scheduledEndIso: string | null = null;
+    if (publishScheduleMode === "scheduled") {
+      if (!publishStartAt) {
+        setError("Please select a Scheduled Start Date & Time before publishing.");
+        return;
+      }
+      const startDate = new Date(publishStartAt);
+      if (Number.isNaN(startDate.getTime())) {
+        setError("Invalid Scheduled Start Date & Time.");
+        return;
+      }
+      scheduledStartIso = startDate.toISOString();
+
+      if (publishEndAt) {
+        const endDate = new Date(publishEndAt);
+        if (Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+          setError("Scheduled End Time must be after Start Time.");
+          return;
+        }
+        scheduledEndIso = endDate.toISOString();
+      }
+    }
+
     setPublishingPaper(true);
     setError(null);
     setAiStatusMsg(null);
     try {
-      await publishBatchAiPaper(session, selectedBatchId, generatedDraft);
+      await publishBatchAiPaper(session, selectedBatchId, {
+        ...generatedDraft,
+        paper_mode: publishPaperMode,
+        scheduled_start_at: scheduledStartIso,
+        scheduled_end_at: scheduledEndIso,
+      });
+      const publishedTitle = generatedDraft.title;
       setAiStatusMsg(
-        `"${generatedDraft.title}" published to student dashboard for ${selectedBatch?.name ?? "this batch"}!`,
+        `"${publishedTitle}" published to student dashboard for ${selectedBatch?.name ?? "this batch"}!`,
       );
+      setToastMessage(`"${publishedTitle}" published to students!`);
       setGeneratedDraft(null);
       setAiTopic("");
+      setPublishPaperMode("practice");
+      setPublishScheduleMode("anytime");
+      setPublishStartAt("");
+      setPublishEndAt("");
       await loadBatchData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to publish question paper. Please try again.");
@@ -601,17 +718,42 @@ export function TeacherDashboard({
     }
   }
 
+  async function handleToggleAiPaperAnswerKey(paper: PublishedPaperItem) {
+    const nextReleased = !paper.answer_key_released;
+    setReleasingKeyPaperId(paper.id);
+    setError(null);
+    try {
+      await releaseAiPaperAnswerKey(session, paper.id, nextReleased);
+      setToastMessage(
+        nextReleased
+          ? `Answer key released for "${paper.title}"!`
+          : `Answer key hidden again for "${paper.title}".`,
+      );
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update answer key visibility.");
+    } finally {
+      setReleasingKeyPaperId(null);
+    }
+  }
+
   async function handleDeleteAiPaper(paperId: string) {
+    setDeletingPaperId(paperId);
+    setError(null);
     try {
       await deleteAiPaper(session, paperId);
+      setToastMessage("Practice paper deleted.");
       await loadBatchData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete paper. Please try again.");
+    } finally {
+      setDeletingPaperId(null);
     }
   }
 
   return (
     <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
+      <ConfirmationToast message={toastMessage} onClose={() => setToastMessage(null)} />
       <TopBar
         userEmail={userEmail}
         memberships={memberships}
@@ -640,15 +782,16 @@ export function TeacherDashboard({
 
             <button
               type="button"
+              disabled={batches.length === 0}
               onClick={() => setActiveTab("attendance")}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 sm:w-auto"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
               <ClipboardCheck className="h-4 w-4" />
               Mark Attendance
             </button>
           </div>
 
-          {!onSwitchToOwnerView && (
+          {activeTab === "attendance" && !onSwitchToOwnerView && (
             <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 text-xs text-sky-100 backdrop-blur-xs">
               <span className="font-semibold text-white">Teacher Workspace:</span>
               <span>Batch creation, student admissions, fee records, and staff settings are managed by your Institute Owner.</span>
@@ -656,7 +799,8 @@ export function TeacherDashboard({
           )}
         </section>
 
-        {/* Summary Cards */}
+        {/* Summary Cards (shown only on Attendance tab) */}
+        {activeTab === "attendance" && (
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
           <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
             <div className="flex items-center justify-between">
@@ -695,6 +839,7 @@ export function TeacherDashboard({
             <p className="mt-1 text-xs text-slate-500">Across all assigned batches</p>
           </div>
         </section>
+        )}
 
         {error && (
           <div
@@ -723,9 +868,17 @@ export function TeacherDashboard({
             </div>
             <h2 className="mt-3 text-base font-bold text-[#0F172A]">No batches assigned yet</h2>
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-              Once your institute owner assigns batches and students, you can manage daily attendance,
-              marks aur notes manage kar payenge.
+              No batches assigned yet. Please assign a batch from the Owner Dashboard.
             </p>
+            {onSwitchToOwnerView && (
+              <button
+                type="button"
+                onClick={onSwitchToOwnerView}
+                className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-sky-700"
+              >
+                Back to Owner Dashboard
+              </button>
+            )}
           </section>
         ) : (
           <div className="space-y-4 sm:space-y-5">
@@ -846,7 +999,7 @@ export function TeacherDashboard({
 
               {loadingWorkspace ? (
                 <div className="py-10 text-center text-sm text-slate-500">
-                  Batch data load ho raha hai...
+                  Loading batch details...
                 </div>
               ) : activeTab === "attendance" ? (
                 <div className="mt-4 space-y-4 md:mt-5">
@@ -1025,18 +1178,55 @@ export function TeacherDashboard({
                           type="button"
                           onClick={() => void handleSaveAttendance()}
                           disabled={savingAttendance}
-                          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                         >
-                          <CheckCircle2 className="h-4 w-4" />
+                          {savingAttendance ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4" />
+                          )}
                           {savingAttendance ? "Saving Attendance..." : "Save Attendance"}
                         </button>
                       </div>
 
                       {attendanceSavedMessage && (
                         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
-                          <p className="text-sm font-bold text-emerald-950">
-                            {attendanceSavedMessage}
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-emerald-950">
+                              {attendanceSavedMessage}
+                            </p>
+                            {savedAbsentees.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextSent: Record<string, boolean> = { ...sentAlertStudentIds };
+                                  savedAbsentees.forEach((absentStu) => {
+                                    const targetPhone =
+                                      absentStu.parent_phone_e164 || absentStu.phone_e164;
+                                    const whatsappUrl = buildWhatsAppUrl(
+                                      targetPhone,
+                                      buildAbsenteeAlertMessage({
+                                        studentName: absentStu.full_name,
+                                        batchName: selectedBatch?.name ?? "Class",
+                                        date: attendanceDate,
+                                        instituteName: activeMembership.institute_name,
+                                      }),
+                                    );
+                                    window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+                                    nextSent[absentStu.student_id] = true;
+                                  });
+                                  setSentAlertStudentIds(nextSent);
+                                  setToastMessage(
+                                    `Opened WhatsApp absent alerts for ${savedAbsentees.length} parent(s).`,
+                                  );
+                                }}
+                                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-700"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                Send Absent Alerts ({savedAbsentees.length})
+                              </button>
+                            )}
+                          </div>
                           {savedAbsentees.length > 0 && (
                             <div className="mt-3 space-y-2">
                               {savedAbsentees.map((absentStu) => {
@@ -1204,9 +1394,10 @@ export function TeacherDashboard({
                       <button
                         type="submit"
                         disabled={savingTest}
-                        className="min-h-[44px] w-full rounded-xl bg-sky-600 px-5 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                       >
-                        {savingTest ? "Save ho raha hai..." : "Save Test Marks"}
+                        {savingTest && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {savingTest ? "Saving..." : "Save Test Marks"}
                       </button>
                     </form>
                   )}
@@ -1312,7 +1503,7 @@ export function TeacherDashboard({
                       <input
                         value={matDesc}
                         onChange={(e) => setMatDesc(e.target.value)}
-                        placeholder="Students ko kya padhna hai..."
+                        placeholder="Brief description of what students should study..."
                         className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm"
                       />
                     </label>
@@ -1320,10 +1511,14 @@ export function TeacherDashboard({
                       <div className="text-xs font-semibold text-slate-700">
                         <span className="block">Upload PDF / Image (Direct)</span>
                         <label className="mt-1 flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-sky-300 bg-sky-50/70 px-3 py-2 text-xs font-bold text-sky-700 transition hover:bg-sky-100">
-                          <Upload className="h-4 w-4 shrink-0" />
+                          {uploadingMaterialFile ? (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                          ) : (
+                            <Upload className="h-4 w-4 shrink-0" />
+                          )}
                           <span className="truncate">
                             {uploadingMaterialFile
-                              ? "Upload ho raha hai..."
+                              ? "Uploading..."
                               : uploadedMaterialName
                                 ? uploadedMaterialName
                                 : "Upload PDF / Image (Max 10MB)"}
@@ -1339,7 +1534,7 @@ export function TeacherDashboard({
                       </div>
 
                       <label className="block text-xs font-semibold text-slate-700">
-                        Ya Google Drive / Resource Link (Optional)
+                        Or Google Drive / Resource Link (Optional)
                         <input
                           type="url"
                           value={matUrl}
@@ -1365,10 +1560,14 @@ export function TeacherDashboard({
                     <button
                       type="submit"
                       disabled={savingMaterial || uploadingMaterialFile}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-60 sm:w-auto"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                     >
-                      <Plus className="h-4 w-4" />
-                      {savingMaterial ? "Publish ho raha hai..." : "Publish Study Material"}
+                      {savingMaterial ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Plus className="h-4 w-4" />
+                      )}
+                      {savingMaterial ? "Publishing..." : "Publish Study Material"}
                     </button>
                   </form>
 
@@ -1417,11 +1616,16 @@ export function TeacherDashboard({
                               )}
                               <button
                                 type="button"
+                                disabled={deletingMaterialId === mat.id}
                                 onClick={() => void handleDeleteMaterial(mat.id)}
-                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50"
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
                                 aria-label={`Delete ${mat.title}`}
                               >
-                                <Trash2 className="h-4 w-4" />
+                                {deletingMaterialId === mat.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4" />
+                                )}
                               </button>
                             </div>
                           </div>
@@ -1457,8 +1661,7 @@ export function TeacherDashboard({
                           10-Second AI Test & Sample Paper Generator
                         </h2>
                         <p className="text-xs text-slate-600">
-                          Enter class, subject, topic, and question types — AI instantly generates your question paper +
-                          Answer Key bana dega.
+                          Enter class, subject, topic, and question types — AI instantly creates your question paper and answer key.
                         </p>
                       </div>
                       <span className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-indigo-700 shadow-2xs">
@@ -1543,10 +1746,14 @@ export function TeacherDashboard({
                         <button
                           type="submit"
                           disabled={generatingPaper}
-                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          <Sparkles className="h-4 w-4" />
-                          {generatingPaper ? "Paper Ban Raha Hai..." : "Generate Question Paper"}
+                          {generatingPaper ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-4 w-4" />
+                          )}
+                          {generatingPaper ? "Generating Paper..." : "Generate Question Paper"}
                         </button>
                       </div>
                     </div>
@@ -1621,11 +1828,102 @@ export function TeacherDashboard({
                             type="button"
                             onClick={() => void handlePublishAiPaper()}
                             disabled={publishingPaper}
-                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60 sm:w-auto"
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                           >
-                            <Send className="h-3.5 w-3.5" />
+                            {publishingPaper ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Send className="h-3.5 w-3.5" />
+                            )}
                             {publishingPaper ? "Publishing..." : "Publish to Students"}
                           </button>
+                        </div>
+                      </div>
+
+                      {/* Exam Security & Access Schedule Controls */}
+                      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 lg:grid-cols-2">
+                        <div>
+                          <p className="text-xs font-bold text-slate-700">
+                            Paper Mode (Answer Key Control)
+                          </p>
+                          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              onClick={() => setPublishPaperMode("practice")}
+                              className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                                publishPaperMode === "practice"
+                                  ? "border-indigo-500 bg-indigo-50 text-indigo-900"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              Practice Mode (Answer Key Visible)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPublishPaperMode("exam")}
+                              className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                                publishPaperMode === "exam"
+                                  ? "border-amber-500 bg-amber-50 text-amber-900"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              Exam Mode (Answer Key Hidden)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="text-xs font-bold text-slate-700">
+                            Access Schedule (Time-Lock)
+                          </p>
+                          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              onClick={() => setPublishScheduleMode("anytime")}
+                              className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                                publishScheduleMode === "anytime"
+                                  ? "border-indigo-500 bg-indigo-50 text-indigo-900"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              Anytime Access (24x7)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPublishScheduleMode("scheduled")}
+                              className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                                publishScheduleMode === "scheduled"
+                                  ? "border-amber-500 bg-amber-50 text-amber-900"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              Scheduled Start Date &amp; Time
+                            </button>
+                          </div>
+
+                          {publishScheduleMode === "scheduled" && (
+                            <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Start Date &amp; Time *
+                                <input
+                                  type="datetime-local"
+                                  required
+                                  value={publishStartAt}
+                                  onChange={(e) => setPublishStartAt(e.target.value)}
+                                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+                                />
+                              </label>
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                End Date &amp; Time (Optional)
+                                <input
+                                  type="datetime-local"
+                                  value={publishEndAt}
+                                  onChange={(e) => setPublishEndAt(e.target.value)}
+                                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+                                />
+                              </label>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1867,6 +2165,42 @@ export function TeacherDashboard({
                                 <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
                                   {QUESTION_TYPE_LABELS[paper.question_type]}
                                 </span>
+                                {paper.paper_mode === "exam" ? (
+                                  <span
+                                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                      paper.answer_key_released
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-amber-50 text-amber-800"
+                                    }`}
+                                  >
+                                    {paper.answer_key_released
+                                      ? "Exam Mode • Key Released"
+                                      : "Exam Mode • Key Hidden"}
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                                    Practice Mode
+                                  </span>
+                                )}
+                                {paper.scheduled_start_at && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                                    <Lock className="h-3 w-3" />
+                                    {new Date(paper.scheduled_start_at).toLocaleString("en-IN", {
+                                      day: "numeric",
+                                      month: "short",
+                                      hour: "numeric",
+                                      minute: "2-digit",
+                                    })}
+                                    {paper.scheduled_end_at
+                                      ? ` – ${new Date(paper.scheduled_end_at).toLocaleString("en-IN", {
+                                          day: "numeric",
+                                          month: "short",
+                                          hour: "numeric",
+                                          minute: "2-digit",
+                                        })}`
+                                      : ""}
+                                  </span>
+                                )}
                                 <span className="text-xs font-semibold text-slate-500">
                                   {paper.class_level} • {paper.questions.length} Qs •{" "}
                                   {paper.total_marks} Marks
@@ -1878,6 +2212,27 @@ export function TeacherDashboard({
                               <p className="text-xs text-slate-500">Topic: {paper.topic}</p>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
+                              {paper.paper_mode === "exam" && (
+                                <button
+                                  type="button"
+                                  disabled={releasingKeyPaperId === paper.id}
+                                  onClick={() => void handleToggleAiPaperAnswerKey(paper)}
+                                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial ${
+                                    paper.answer_key_released
+                                      ? "border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                      : "bg-emerald-600 text-white hover:bg-emerald-700"
+                                  }`}
+                                >
+                                  {releasingKeyPaperId === paper.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <KeyRound className="h-3.5 w-3.5" />
+                                  )}
+                                  {paper.answer_key_released
+                                    ? "Hide Answer Key"
+                                    : "Release Answer Key"}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1908,11 +2263,16 @@ export function TeacherDashboard({
                               </button>
                               <button
                                 type="button"
+                                disabled={deletingPaperId === paper.id}
                                 onClick={() => void handleDeleteAiPaper(paper.id)}
-                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50"
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
                                 aria-label={`Delete ${paper.title}`}
                               >
-                                <Trash2 className="h-4 w-4" />
+                                {deletingPaperId === paper.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4" />
+                                )}
                               </button>
                             </div>
                           </div>

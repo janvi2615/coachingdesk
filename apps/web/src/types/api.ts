@@ -130,6 +130,7 @@ export interface StudentItem {
   parent_phone_e164: string;
   roll_number: string;
   course?: string;
+  monthly_fee?: number | null;
   login_pin: string;
   batch_ids: string[];
   attendance_percentage?: number | null;
@@ -144,6 +145,7 @@ export interface CreateStudentPayload {
   parent_phone?: string;
   roll_number?: string;
   course?: string;
+  monthly_fee?: number | null;
   batch_id?: string | null;
 }
 
@@ -154,6 +156,8 @@ export interface UpdateStudentPayload {
   parent_phone?: string;
   roll_number?: string;
   course?: string;
+  monthly_fee?: number | null;
+  clear_monthly_fee?: boolean;
   batch_ids?: string[];
 }
 
@@ -315,6 +319,8 @@ export type StudentOverviewResponse = {
   fees: StudentPortalFeeItem[];
   practice_papers: StudentPracticePaperItem[];
   notices?: StudentNoticeItem[];
+  academic_history?: AcademicHistoryItem[];
+  portal_unavailable?: boolean;
 };
 
 export type FeeStatus = "pending" | "verification_pending" | "paid";
@@ -372,15 +378,111 @@ export interface StudentFeeItem {
   proof_submitted_at: string | null;
   batch_names?: string[];
   notes: string;
+  is_previous_session_due?: boolean;
+  session_label?: string;
   created_at: string;
 }
 
 export interface FeesSummary {
   total_collected: number;
   total_pending: number;
+  upi_collected?: number;
+  cash_collected?: number;
+  bank_collected?: number;
   paid_count: number;
   pending_count: number;
   verification_pending_count: number;
+}
+
+export interface PromoteBatchPayload {
+  new_name: string;
+  new_monthly_fee?: number | null;
+  teacher_user_id?: string | null;
+  teacher_name?: string | null;
+  schedule_text?: string | null;
+  student_ids?: string[];
+  session_label?: string;
+  archive_prior_session?: boolean;
+}
+
+export interface PromoteBatchResponse {
+  batch: BatchItem;
+  promoted_student_count: number;
+  archived_session_id: string | null;
+  session_label: string;
+  carried_dues_count: number;
+  carried_dues_total: number;
+}
+
+export interface AcademicHistoryAttendanceItem {
+  student_id: string;
+  student_name: string;
+  roll_number: string;
+  present: number;
+  absent: number;
+  late: number;
+  total: number;
+  percentage: number;
+}
+
+export interface AcademicHistoryTestMarkItem {
+  student_id: string;
+  student_name: string;
+  roll_number: string;
+  marks_obtained: number;
+  max_marks: number;
+  percentage: number;
+  remarks: string;
+}
+
+export interface AcademicHistoryTestItem {
+  test_id: string;
+  title: string;
+  subject: string;
+  test_date: string;
+  max_marks: number;
+  marks: AcademicHistoryTestMarkItem[];
+}
+
+export interface AcademicHistoryReceiptItem {
+  fee_id: string;
+  student_id: string;
+  student_name: string;
+  fee_label: string;
+  billing_month: string;
+  amount: number;
+  paid_at: string | null;
+  payment_mode: string;
+  receipt_number: string;
+}
+
+export interface AcademicHistoryNoticeItem {
+  notice_id: string;
+  title: string;
+  message: string;
+  priority: string;
+  batch_id: string | null;
+  created_at: string;
+}
+
+export interface AcademicHistoryItem {
+  id: string;
+  institute_id: string;
+  batch_id: string | null;
+  session_label: string;
+  old_batch_name: string;
+  new_batch_name: string;
+  archived_at: string;
+  summary: {
+    student_ids?: string[];
+    promoted_student_count?: number;
+    carried_dues_count?: number;
+    carried_dues_total?: number;
+    attendance?: AcademicHistoryAttendanceItem[];
+    tests?: AcademicHistoryTestItem[];
+    fee_receipts?: AcademicHistoryReceiptItem[];
+    notices?: AcademicHistoryNoticeItem[];
+  };
 }
 
 export interface FeesListResponse {
@@ -430,6 +532,8 @@ export interface StudentPortalFeeItem {
   payment_proof_url: string;
   proof_submitted_at: string | null;
   notes: string;
+  is_previous_session_due?: boolean;
+  session_label?: string;
 }
 
 export interface SubmitPaymentProofPayload {
@@ -478,14 +582,31 @@ export interface GeneratedPaperItem {
   questions: PracticeQuestionItem[];
 }
 
+export type PaperMode = "practice" | "exam";
+
+export interface PublishPaperPayload extends GeneratedPaperItem {
+  paper_mode?: PaperMode;
+  scheduled_start_at?: string | null;
+  scheduled_end_at?: string | null;
+}
+
 export interface PublishedPaperItem extends GeneratedPaperItem {
   id: string;
   batch_id: string;
+  paper_mode?: PaperMode;
+  answer_key_released?: boolean;
+  scheduled_start_at?: string | null;
+  scheduled_end_at?: string | null;
   created_at: string;
 }
 
 export interface StudentPracticePaperItem extends PublishedPaperItem {
   batch_name: string;
+  question_count?: number;
+  answer_key_visible?: boolean;
+  is_locked?: boolean;
+  lock_reason?: "not_started" | "ended" | null;
+  server_now?: string | null;
 }
 
 export interface ApiErrorPayload {
@@ -493,4 +614,102 @@ export interface ApiErrorPayload {
     code?: string;
     message?: string;
   };
+}
+
+export type SubscriptionPlanCode = "pro_monthly" | "pro_yearly";
+export type SubscriptionStatus = "trialing" | "active" | "expired" | "locked";
+
+export interface SubscriptionPaymentItem {
+  id: string;
+  provider: string;
+  order_id: string;
+  payment_id: string;
+  amount_inr: number;
+  currency: string;
+  status: string;
+  plan_code: string;
+  created_at: string;
+}
+
+export interface SubscriptionStatusResponse {
+  institute_id: string;
+  plan_code: string;
+  status: SubscriptionStatus;
+  trial_started_at: string;
+  trial_ends_at: string;
+  current_period_ends_at: string | null;
+  manual_lock: boolean;
+  days_remaining: number;
+  is_blocked: boolean;
+  monthly_price_inr: number;
+  yearly_price_inr: number;
+  platform_upi_id: string;
+  razorpay_key_id: string;
+  payments: SubscriptionPaymentItem[];
+}
+
+export interface SubscriptionCheckoutResponse {
+  order_id: string;
+  amount_inr: number;
+  currency: string;
+  plan_code: SubscriptionPlanCode;
+  provider: "razorpay" | "upi";
+  razorpay_key_id: string;
+  upi_id: string;
+  upi_link: string;
+  institute_id: string;
+}
+
+export interface SuperAdminInstituteItem {
+  institute_id: string;
+  institute_name: string;
+  institute_slug: string;
+  owner_email: string;
+  owner_name: string;
+  student_count: number;
+  batch_count: number;
+  plan_code: string;
+  status: SubscriptionStatus;
+  trial_started_at: string;
+  trial_ends_at: string;
+  current_period_ends_at: string | null;
+  manual_lock: boolean;
+  days_remaining: number;
+  is_blocked: boolean;
+  created_at: string;
+}
+
+export interface SuperAdminPaymentLogItem {
+  id: string;
+  institute_id: string;
+  institute_name: string;
+  provider: string;
+  order_id: string;
+  payment_id: string;
+  amount_inr: number;
+  currency: string;
+  status: string;
+  plan_code: string;
+  created_at: string;
+}
+
+export interface SuperAdminOverviewResponse {
+  summary: {
+    total_institutes: number;
+    trialing_count: number;
+    active_paid_count: number;
+    expired_or_locked_count: number;
+    total_revenue_inr: number;
+  };
+  institutes: SuperAdminInstituteItem[];
+  payment_logs: SuperAdminPaymentLogItem[];
+}
+
+export interface InstituteActionResponse {
+  institute_id: string;
+  status: SubscriptionStatus;
+  trial_ends_at: string;
+  days_remaining: number;
+  manual_lock: boolean;
+  is_blocked: boolean;
 }

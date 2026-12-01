@@ -72,7 +72,7 @@ function makeId(prefix: string): string {
 export function normalizeDemoPhone(raw: string): string {
   const digits = raw.replace(/[^\d+]/g, "").trim();
   if (!digits) {
-    throw new Error("Mobile number zaroori hai.");
+    throw new Error("Mobile number is required.");
   }
   const clean = digits.startsWith("0") && digits.length === 11 ? digits.slice(1) : digits;
   const e164 = clean.startsWith("+")
@@ -81,7 +81,7 @@ export function normalizeDemoPhone(raw: string): string {
       ? `+91${clean}`
       : `+${clean}`;
   if (!/^\+[1-9][0-9]{7,14}$/.test(e164)) {
-    throw new Error("Sahi 10-digit mobile number daalein (e.g. 9876543210).");
+    throw new Error("Please enter a valid 10-digit mobile number (e.g. 9876543210).");
   }
   return e164;
 }
@@ -274,9 +274,9 @@ function createSeedStore(): DemoStoreState {
         test_date: daysAgoIso(5),
         max_marks: 50,
         marks: [
-          { student_id: s1, student_name: "Aarav Sharma", roll_number: "A-101", marks_obtained: 44, remarks: "Concept clear hai!" },
+          { student_id: s1, student_name: "Aarav Sharma", roll_number: "A-101", marks_obtained: 44, remarks: "Concepts are very clear!" },
           { student_id: s2, student_name: "Diya Patel", roll_number: "A-102", marks_obtained: 47, remarks: "Top scorer" },
-          { student_id: s3, student_name: "Kabir Mehta", roll_number: "A-103", marks_obtained: 36, remarks: "Numericals practice karo" },
+          { student_id: s3, student_name: "Kabir Mehta", roll_number: "A-103", marks_obtained: 36, remarks: "Practice more numericals" },
           { student_id: s4, student_name: "Ananya Gupta", roll_number: "A-104", marks_obtained: 41, remarks: "Good effort" },
         ],
       },
@@ -287,8 +287,8 @@ function createSeedStore(): DemoStoreState {
         test_date: daysAgoIso(2),
         max_marks: 25,
         marks: [
-          { student_id: s1, student_name: "Aarav Sharma", roll_number: "A-101", marks_obtained: 22, remarks: "Speed aur accuracy badhiya" },
-          { student_id: s5, student_name: "Rohan Verma", roll_number: "B-201", marks_obtained: 19, remarks: "Revision zaroori" },
+          { student_id: s1, student_name: "Aarav Sharma", roll_number: "A-101", marks_obtained: 22, remarks: "Great speed and accuracy" },
+          { student_id: s5, student_name: "Rohan Verma", roll_number: "B-201", marks_obtained: 19, remarks: "Needs revision" },
           { student_id: s6, student_name: "Priya Nair", roll_number: "B-202", marks_obtained: 23, remarks: "Excellent" },
         ],
       },
@@ -299,7 +299,7 @@ function createSeedStore(): DemoStoreState {
         batch_id: batchPhysicsId,
         title: "Electrostatics Complete Formula Sheet",
         material_type: "notes",
-        description: "Sabhi important Gauss Law aur Capacitance formulas ek page mein.",
+        description: "All important Gauss Law and Capacitance formulas on one page.",
         resource_url: "https://ncert.nic.in/textbook.php",
         created_at: new Date(Date.now() - 86400000 * 3).toISOString(),
       },
@@ -317,7 +317,7 @@ function createSeedStore(): DemoStoreState {
         batch_id: batchMathsId,
         title: "Quadratic Equations 25 Practice Questions",
         material_type: "homework",
-        description: "Kal ki class se pehle Q1 se Q15 solve karke aayein.",
+        description: "Please solve Q1 to Q15 before tomorrow's class.",
         resource_url: "https://ncert.nic.in/textbook.php",
         created_at: new Date(Date.now() - 86400000 * 1).toISOString(),
       },
@@ -449,32 +449,32 @@ function createSeedStore(): DemoStoreState {
           {
             id: "q1",
             question_type: "mcq",
-            prompt: "SI unit of electric flux (Φ) kya hoti hai?",
+            prompt: "What is the SI unit of electric flux (Φ)?",
             marks: 1,
             options: ["N·m²/C", "N/C", "J/C", "C/m²"],
             correct_option_index: 0,
             answer_key: "Option A: N·m²/C",
-            explanation: "Electric flux Φ = E·A cosθ. E ki unit N/C aur Area A ki unit m², toh Φ = N·m²/C.",
+            explanation: "Electric flux Φ = E·A cosθ. Unit of E is N/C and unit of area A is m², so Φ = N·m²/C.",
           },
           {
             id: "q2",
             question_type: "mcq",
-            prompt: "Kisi closed Gaussian surface ke andar net charge zero ho toh total outward flux kitna hoga?",
+            prompt: "If the net charge inside a closed Gaussian surface is zero, what is the total outward flux?",
             marks: 1,
-            options: ["Infinite", "Zero", "Constant positive", "Charge par depend nahi"],
+            options: ["Infinite", "Zero", "Constant positive", "Independent of charge"],
             correct_option_index: 1,
             answer_key: "Option B: Zero",
-            explanation: "Gauss Law ke hisaab se Φ = q_in / ε₀. Agar q_in = 0 toh flux = 0.",
+            explanation: "According to Gauss's Law, Φ = q_in / ε₀. If q_in = 0, then flux = 0.",
           },
           {
             id: "q3",
             question_type: "short_answer",
-            prompt: "Gauss's Law ko mathematically likhein aur batayein ki Gaussian surface kaisi honi chahiye.",
+            prompt: "Write Gauss's Law mathematically and explain what type of Gaussian surface should be chosen.",
             marks: 4,
             options: [],
             correct_option_index: null,
-            answer_key: "∮ E · dA = q_enclosed / ε₀. Surface hamesha closed aur symmetry ke hisaab se (sphere/cylinder) honi chahiye.",
-            explanation: "Symmetric closed surface lene se E vector area element ke parallel ya perpendicular rehta hai aur integration aasan hota hai.",
+            answer_key: "∮ E · dA = q_enclosed / ε₀. The surface must be closed and match the charge symmetry (sphere or cylinder).",
+            explanation: "Choosing a symmetric closed surface keeps E parallel or perpendicular to the area vector, making integration simple.",
           },
         ],
       },
@@ -594,7 +594,7 @@ export function demoCreateStaff(instituteId: string, payload: CreateStaffPayload
   const list = store.staffByInstitute[instituteId] ?? [];
   const email = payload.email.trim().toLowerCase();
   if (list.some((m) => m.email.toLowerCase() === email)) {
-    throw new Error("Is email par teacher pehle se add hai.");
+    throw new Error("A teacher with this email has already been added.");
   }
   const phone = payload.phone?.trim() ? normalizeDemoPhone(payload.phone) : "";
   const created: StaffMemberItem = {
@@ -656,7 +656,7 @@ export function demoAssignBatchTeacher(
   writeDemoStore(store);
   const found = updated.find((b) => b.id === batchId);
   if (!found) {
-    throw new Error("Batch nahi mila.");
+    throw new Error("Batch not found.");
   }
   return found;
 }
@@ -674,7 +674,7 @@ export function demoCreateStudent(
   const list = store.studentsByInstitute[instituteId] ?? [];
   const phone = normalizeDemoPhone(payload.phone);
   if (list.some((s) => s.phone_e164 === phone)) {
-    throw new Error("Is mobile number se student pehle se registered hai.");
+    throw new Error("A student with this mobile number is already registered.");
   }
   const parentPhone = payload.parent_phone?.trim()
     ? normalizeDemoPhone(payload.parent_phone)
@@ -1006,7 +1006,7 @@ export function demoSaveFeeSettings(
   const store = readDemoStore();
   const upi = payload.upi_id.trim();
   if (upi && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(upi)) {
-    throw new Error("Sahi UPI ID daalein (jaise apexcoaching@upi ya 9876543210@ybl).");
+    throw new Error("Please enter a valid UPI ID (e.g. apexcoaching@upi or 9876543210@ybl).");
   }
   const updated: FeeSettingsItem = {
     institute_id: instituteId,
@@ -1024,7 +1024,7 @@ export function demoCreateFee(instituteId: string, payload: CreateFeePayload): S
   const store = readDemoStore();
   const stu = (store.studentsByInstitute[instituteId] ?? []).find((s) => s.id === payload.student_id);
   if (!stu) {
-    throw new Error("Student nahi mila.");
+    throw new Error("Student not found.");
   }
   const isPaid = payload.status === "paid";
   const nowIso = new Date().toISOString();
@@ -1128,7 +1128,7 @@ export function demoUpdateFeeStatus(
     return updatedItem;
   });
   if (!updatedItem) {
-    throw new Error("Fee record nahi mila.");
+    throw new Error("Fee record not found.");
   }
   writeDemoStore(store);
   return updatedItem;
@@ -1154,37 +1154,37 @@ export function demoGenerateAiPaper(payload: GeneratePaperPayload): GeneratedPap
     if (qType === "mcq") {
       const bank = [
         {
-          prompt: `[${class_level} • ${subject}] ${topic} ke core concept par aadharit sahi statement chunein (Q${i}):`,
+          prompt: `[${class_level} • ${subject}] Choose the correct statement based on the core concept of ${topic} (Q${i}):`,
           options: [
-            `${topic} mein standard law boundary conditions ke saath follow hota hai`,
-            `${topic} mein units ki zaroorat nahi hoti`,
-            `${topic} sirf zero temperature par kaam karta hai`,
-            "Inmein se koi bhi sahi nahi hai",
+            `${topic} follows the standard law along with boundary conditions`,
+            `${topic} does not require units`,
+            `${topic} only works at zero temperature`,
+            "None of the above",
           ],
           correct: 0,
-          exp: `${topic} ka basic principle har valid system mein conservation aur SI units follow karta hai.`,
+          exp: `The core principle of ${topic} follows conservation laws and SI units in every valid system.`,
         },
         {
-          prompt: `[${class_level} • ${subject}] Agar ${topic} mein main parameter ko double kar diya jaye (Q${i}), toh output par kya asar hoga?`,
+          prompt: `[${class_level} • ${subject}] If the main parameter in ${topic} is doubled (Q${i}), what happens to the output?`,
           options: [
-            "Output aadha ho jayega",
-            "Direct relation ke hisaab se double ho jayega",
-            "Hamesha zero ho jayega",
-            "Koi asar nahi padega",
+            "Output becomes half",
+            "Output doubles according to the direct relationship",
+            "Always becomes zero",
+            "No change",
           ],
           correct: 1,
-          exp: `Direct proportionality relation ki wajah se ${topic} ka result bhi double hota hai.`,
+          exp: `Due to the direct proportionality relationship, the output of ${topic} also doubles.`,
         },
         {
-          prompt: `[${class_level} • ${subject}] ${topic} ka ${diffLabel} numerical solve karte waqt sabse pehla step kya hota hai (Q${i})?`,
+          prompt: `[${class_level} • ${subject}] What is the first step when solving a ${diffLabel} numerical on ${topic} (Q${i})?`,
           options: [
-            "Formula ke bina guess karna",
-            "Given values, SI units aur applicable law note karna",
-            "Graph ko skip karna",
-            "Sign convention ignore karna",
+            "Guessing without a formula",
+            "Noting down given values, SI units, and the applicable law",
+            "Skipping the graph",
+            "Ignoring sign conventions",
           ],
           correct: 1,
-          exp: "Given data aur SI units note karne se silly mistakes rukti hain aur step marks milte hain.",
+          exp: "Writing down given data and SI units prevents silly mistakes and helps earn step marks.",
         },
       ];
       const item = bank[(i - 1) % bank.length];
@@ -1202,22 +1202,22 @@ export function demoGenerateAiPaper(payload: GeneratePaperPayload): GeneratedPap
       questions.push({
         id: `q${i}`,
         question_type: "short_answer",
-        prompt: `(Q${i}) ${topic} (${class_level} ${subject}) ko short mein define karein aur iska ek exam example likhein.`,
+        prompt: `(Q${i}) Briefly define ${topic} (${class_level} ${subject}) and write one exam-style example.`,
         marks: 3,
         options: [],
         correct_option_index: null,
-        answer_key: `${topic} ek core ${subject} concept hai. Definition, main formula aur ek numerical/real example likhne par full 3 marks milte hain.`,
+        answer_key: `${topic} is a core ${subject} concept. Full 3 marks are awarded for stating the definition, key formula, and one solved example.`,
         explanation: "Marking Scheme: 1M Definition + 1M Formula/Rule + 1M Example.",
       });
     } else {
       questions.push({
         id: `q${i}`,
         question_type: "long_answer",
-        prompt: `(Q${i}) ${topic} (${class_level} ${subject}) ka step-by-step derivation / detailed explanation likhein aur ek solved application case dikhayein.`,
+        prompt: `(Q${i}) Write the step-by-step derivation or detailed explanation of ${topic} (${class_level} ${subject}) with a solved application case.`,
         marks: 5,
         options: [],
         correct_option_index: null,
-        answer_key: `Step 1: Diagram & assumptions. Step 2: ${topic} ka main law apply karke equation derive karein. Step 3: Special cases aur solved numerical.`,
+        answer_key: `Step 1: Diagram and assumptions. Step 2: Apply the main law of ${topic} to derive the equation. Step 3: Special cases and a solved numerical.`,
         explanation: "5-Mark Rubric: Diagram (1M), Derivation steps (2M), Special case (1M), Application (1M).",
       });
     }
@@ -1245,13 +1245,21 @@ export function demoListBatchAiPapers(batchId: string): PublishedPaperItem[] {
 
 export function demoPublishBatchAiPaper(
   batchId: string,
-  payload: GeneratedPaperItem,
+  payload: GeneratedPaperItem & {
+    paper_mode?: "practice" | "exam";
+    scheduled_start_at?: string | null;
+    scheduled_end_at?: string | null;
+  },
 ): PublishedPaperItem {
   const store = readDemoStore();
   const created: PublishedPaperItem = {
     ...payload,
     id: makeId("demo-paper"),
     batch_id: batchId,
+    paper_mode: payload.paper_mode ?? "practice",
+    answer_key_released: false,
+    scheduled_start_at: payload.scheduled_start_at ?? null,
+    scheduled_end_at: payload.scheduled_end_at ?? null,
     total_marks: payload.questions.reduce((acc, q) => acc + q.marks, 0),
     created_at: new Date().toISOString(),
   };

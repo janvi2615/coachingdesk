@@ -69,7 +69,9 @@ class UpdateFeeSettingsRequest(BaseModel):
     def validate_upi_id(cls, value: str) -> str:
         cleaned = value.strip()
         if cleaned and not _UPI_RE.match(cleaned):
-            raise ValueError("Sahi UPI ID daalein (jaise apexcoaching@upi ya 9876543210@ybl)")
+            raise ValueError(
+                "Please enter a valid UPI ID (e.g. apexcoaching@upi or 9876543210@ybl)"
+            )
         return cleaned
 
     @field_validator("upi_qr_image_url")
@@ -77,7 +79,7 @@ class UpdateFeeSettingsRequest(BaseModel):
     def validate_qr_url(cls, value: str) -> str:
         cleaned = value.strip()
         if cleaned and not cleaned.startswith(("https://", "http://")):
-            raise ValueError("QR image URL valid https:// link hona chahiye")
+            raise ValueError("QR image URL must be a valid https:// link")
         return cleaned
 
 
@@ -103,12 +105,17 @@ class StudentFeeItem(BaseModel):
     proof_submitted_at: datetime | None = None
     batch_names: list[str] = Field(default_factory=list)
     notes: str = ""
+    is_previous_session_due: bool = False
+    session_label: str = ""
     created_at: datetime
 
 
 class FeesSummary(BaseModel):
     total_collected: float
     total_pending: float
+    upi_collected: float = 0.0
+    cash_collected: float = 0.0
+    bank_collected: float = 0.0
     paid_count: int
     pending_count: int
     verification_pending_count: int = 0
@@ -135,7 +142,7 @@ class CreateFeeRequest(BaseModel):
     def clean_label(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Fee description kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Fee description must be at least 2 characters long")
         return cleaned
 
 
@@ -152,7 +159,7 @@ class CreateBulkBatchFeeRequest(BaseModel):
     def clean_bulk_label(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Fee description kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Fee description must be at least 2 characters long")
         return cleaned
 
 
@@ -219,6 +226,8 @@ def _to_fee_item(r) -> StudentFeeItem:  # noqa: ANN001
         proof_submitted_at=r.proof_submitted_at,
         batch_names=r.batch_names,
         notes=r.notes,
+        is_previous_session_due=bool(getattr(r, "is_previous_session_due", False)),
+        session_label=str(getattr(r, "session_label", "") or ""),
         created_at=r.created_at,
     )
 
@@ -295,6 +304,30 @@ async def list_fees(
     fee_records = await list_institute_fees(session, institute_id=ctx.institute_id)
 
     total_collected = round(sum(f.amount for f in fee_records if f.status == "paid"), 2)
+    upi_collected = round(
+        sum(
+            f.amount
+            for f in fee_records
+            if f.status == "paid" and (f.payment_mode or "upi").lower() == "upi"
+        ),
+        2,
+    )
+    cash_collected = round(
+        sum(
+            f.amount
+            for f in fee_records
+            if f.status == "paid" and (f.payment_mode or "").lower() == "cash"
+        ),
+        2,
+    )
+    bank_collected = round(
+        sum(
+            f.amount
+            for f in fee_records
+            if f.status == "paid" and (f.payment_mode or "").lower() == "bank"
+        ),
+        2,
+    )
     total_pending = round(sum(f.amount for f in fee_records if f.status != "paid"), 2)
     paid_count = sum(1 for f in fee_records if f.status == "paid")
     verification_pending_count = sum(
@@ -307,6 +340,9 @@ async def list_fees(
         summary=FeesSummary(
             total_collected=total_collected,
             total_pending=total_pending,
+            upi_collected=upi_collected,
+            cash_collected=cash_collected,
+            bank_collected=bank_collected,
             paid_count=paid_count,
             pending_count=pending_count,
             verification_pending_count=verification_pending_count,

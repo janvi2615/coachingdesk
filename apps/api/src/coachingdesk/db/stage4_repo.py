@@ -14,15 +14,20 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.db.models import (
+    AcademicSessionArchive,
     AiPracticePaper,
+    AttendanceRecord,
     Batch,
     BatchEnrollment,
     Institute,
     InstituteFeeSetting,
+    Notice,
     Student,
     StudentFee,
+    Test,
+    TestMark,
 )
-from coachingdesk.db.operations_repo import ConflictError, NotFoundError
+from coachingdesk.db.operations_repo import BatchRecord, ConflictError, NotFoundError
 
 
 class ValidationError(Exception):
@@ -75,6 +80,8 @@ class StudentFeeRecord:
     payment_proof_url: str = ""
     proof_submitted_at: datetime | None = None
     batch_names: list[str] = field(default_factory=list)
+    is_previous_session_due: bool = False
+    session_label: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +99,10 @@ class AiPracticePaperRecord:
     questions: list[dict[str, Any]]
     generator_source: str
     created_at: datetime
+    paper_mode: str = "practice"
+    answer_key_released: bool = False
+    scheduled_start_at: datetime | None = None
+    scheduled_end_at: datetime | None = None
 
 
 def _generate_receipt_number(now: datetime) -> str:
@@ -262,6 +273,8 @@ def _to_fee_record(
         payment_proof_url=fee.payment_proof_url,
         proof_submitted_at=fee.proof_submitted_at,
         batch_names=list(batch_names or []),
+        is_previous_session_due=bool(getattr(fee, "is_previous_session_due", False)),
+        session_label=str(getattr(fee, "session_label", "") or ""),
     )
 
 
@@ -308,7 +321,7 @@ async def create_student_fee(
     )
     student = (await session.execute(stu_stmt)).scalar_one_or_none()
     if student is None:
-        raise NotFoundError("Student nahi mila")
+        raise NotFoundError("Student not found")
 
     now = datetime.now(UTC)
     is_paid = status == "paid"
@@ -359,7 +372,7 @@ async def create_bulk_batch_fees(
     )
     batch = (await session.execute(batch_stmt)).scalar_one_or_none()
     if batch is None:
-        raise NotFoundError("Batch nahi mila")
+        raise NotFoundError("Batch not found")
 
     stu_stmt = (
         select(Student)
@@ -507,9 +520,13 @@ async def generate_current_month_fees(
         if stu.id in existing_set:
             skipped_existing += 1
             continue
-        amount_val = batch_fee_by_student.get(stu.id, 0.0)
-        if amount_val <= 0:
-            amount_val = default_fee
+        student_override_fee = getattr(stu, "monthly_fee", None)
+        if student_override_fee is not None and float(student_override_fee) > 0:
+            amount_val = float(student_override_fee)
+        else:
+            amount_val = batch_fee_by_student.get(stu.id, 0.0)
+            if amount_val <= 0:
+                amount_val = default_fee
         if amount_val <= 0:
             skipped_no_fee += 1
             continue
@@ -563,7 +580,7 @@ async def delete_student_fee(
         )
     )
     if res.rowcount == 0:
-        raise NotFoundError("Fee record nahi mila")
+        raise NotFoundError("Fee record not found")
 
 
 async def update_fee_status(
@@ -582,7 +599,7 @@ async def update_fee_status(
     )
     row = (await session.execute(stmt)).one_or_none()
     if row is None:
-        raise NotFoundError("Fee record nahi mila")
+        raise NotFoundError("Fee record not found")
 
     fee, student = row
     now = datetime.now(UTC)
@@ -643,6 +660,8 @@ def _to_portal_fee_dict(
         ),
         "batch_names": list(batch_names or []),
         "notes": fee.notes,
+        "is_previous_session_due": bool(getattr(fee, "is_previous_session_due", False)),
+        "session_label": str(getattr(fee, "session_label", "") or ""),
     }
 
 
@@ -660,7 +679,7 @@ async def get_public_fee_details(
     )
     row = (await session.execute(stmt)).one_or_none()
     if row is None:
-        raise NotFoundError("Payment link valid nahi hai ya fee record nahi mila.")
+        raise NotFoundError("This payment link is invalid or the fee record was not found.")
 
     fee, student, inst = row
     setting = (
@@ -699,11 +718,13 @@ async def submit_fee_payment_proof(
     clean_url = payment_proof_url.strip()
 
     if not clean_utr and not clean_url:
-        raise ValidationError("Kripya 12-digit UTR / Transaction ID ya payment screenshot dein.")
+        raise ValidationError(
+            "Please enter your 12-digit UTR / Transaction ID or upload a payment screenshot."
+        )
     if clean_utr and not re.fullmatch(r"[A-Z0-9]{6,32}", clean_utr):
-        raise ValidationError("UTR / Transaction ID 6 se 32 letters/digits ka hona chahiye.")
+        raise ValidationError("UTR / Transaction ID must be between 6 and 32 letters or digits.")
     if clean_url and not clean_url.startswith(("https://", "http://")):
-        raise ValidationError("Payment screenshot URL valid nahi hai.")
+        raise ValidationError("Payment screenshot URL is invalid.")
 
     stmt = (
         select(StudentFee, Student, Institute)
@@ -730,16 +751,16 @@ async def submit_fee_payment_proof(
         if phone_e164:
             owner_filters.append(Student.phone_e164 == phone_e164)
         if not owner_filters:
-            raise NotFoundError("Fee record nahi mila.")
+            raise NotFoundError("Fee record not found.")
         stmt = stmt.where(or_(*owner_filters))
 
     row = (await session.execute(stmt)).one_or_none()
     if row is None:
-        raise NotFoundError("Fee record nahi mila.")
+        raise NotFoundError("Fee record not found.")
 
     fee, _student, inst = row
     if fee.status == "paid":
-        raise ConflictError("Yeh fee pehle hi PAID verify ho chuki hai.")
+        raise ConflictError("This fee has already been marked as PAID.")
 
     now = datetime.now(UTC)
     fee.status = "verification_pending"
@@ -782,6 +803,10 @@ def _to_paper_record(row: AiPracticePaper) -> AiPracticePaperRecord:
         questions=list(row.questions_json or []),
         generator_source=row.generator_source,
         created_at=row.created_at,
+        paper_mode=getattr(row, "paper_mode", "practice") or "practice",
+        answer_key_released=bool(getattr(row, "answer_key_released", False)),
+        scheduled_start_at=getattr(row, "scheduled_start_at", None),
+        scheduled_end_at=getattr(row, "scheduled_end_at", None),
     )
 
 
@@ -790,6 +815,7 @@ async def list_batch_ai_papers(
     *,
     institute_id: UUID,
     batch_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> list[AiPracticePaperRecord]:
     """List published AI practice papers for a batch."""
     batch_stmt = select(Batch.id).where(
@@ -797,8 +823,10 @@ async def list_batch_ai_papers(
         Batch.institute_id == institute_id,
         Batch.is_active.is_(True),
     )
+    if teacher_user_id is not None:
+        batch_stmt = batch_stmt.where(Batch.teacher_user_id == teacher_user_id)
     if (await session.execute(batch_stmt)).scalar_one_or_none() is None:
-        raise NotFoundError("Batch nahi mila")
+        raise NotFoundError("Batch not found")
 
     stmt = (
         select(AiPracticePaper)
@@ -824,6 +852,10 @@ async def create_batch_ai_paper(
     total_marks: int,
     questions: list[dict[str, Any]],
     generator_source: str,
+    paper_mode: str = "practice",
+    scheduled_start_at: datetime | None = None,
+    scheduled_end_at: datetime | None = None,
+    teacher_user_id: UUID | None = None,
 ) -> AiPracticePaperRecord:
     """Publish a generated AI practice paper to a batch."""
     batch_stmt = select(Batch.id).where(
@@ -831,8 +863,10 @@ async def create_batch_ai_paper(
         Batch.institute_id == institute_id,
         Batch.is_active.is_(True),
     )
+    if teacher_user_id is not None:
+        batch_stmt = batch_stmt.where(Batch.teacher_user_id == teacher_user_id)
     if (await session.execute(batch_stmt)).scalar_one_or_none() is None:
-        raise NotFoundError("Batch nahi mila")
+        raise NotFoundError("Batch not found")
 
     now = datetime.now(UTC)
     row = AiPracticePaper(
@@ -848,6 +882,10 @@ async def create_batch_ai_paper(
         total_marks=total_marks,
         questions_json=questions,
         generator_source=generator_source,
+        paper_mode=paper_mode,
+        answer_key_released=False,
+        scheduled_start_at=scheduled_start_at,
+        scheduled_end_at=scheduled_end_at,
         created_by_user_id=created_by_user_id,
         created_at=now,
         updated_at=now,
@@ -857,20 +895,156 @@ async def create_batch_ai_paper(
     return _to_paper_record(row)
 
 
+async def set_ai_paper_answer_key_released(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    paper_id: UUID,
+    released: bool = True,
+    teacher_user_id: UUID | None = None,
+) -> AiPracticePaperRecord:
+    """Release or hide the answer key for an exam-mode AI practice paper."""
+    paper = (
+        await session.execute(
+            select(AiPracticePaper).where(
+                AiPracticePaper.id == paper_id,
+                AiPracticePaper.institute_id == institute_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if paper is None:
+        raise NotFoundError("Practice paper not found")
+
+    if teacher_user_id is not None:
+        batch_stmt = select(Batch.id).where(
+            Batch.id == paper.batch_id,
+            Batch.institute_id == institute_id,
+            Batch.is_active.is_(True),
+            Batch.teacher_user_id == teacher_user_id,
+        )
+        if (await session.execute(batch_stmt)).scalar_one_or_none() is None:
+            raise NotFoundError("Batch not found")
+
+    paper.answer_key_released = bool(released)
+    paper.updated_at = datetime.now(UTC)
+    await session.flush()
+    return _to_paper_record(paper)
+
+
 async def delete_ai_paper(
     session: AsyncSession,
     *,
     institute_id: UUID,
     paper_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> None:
-    """Delete a published AI practice paper owned by the institute."""
+    """Delete a published AI practice paper owned by the institute (and assigned teacher if restricted)."""
+    if teacher_user_id is not None:
+        existing = (
+            await session.execute(
+                select(AiPracticePaper).where(
+                    AiPracticePaper.id == paper_id,
+                    AiPracticePaper.institute_id == institute_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            raise NotFoundError("Practice paper not found")
+        batch_stmt = select(Batch.id).where(
+            Batch.id == existing.batch_id,
+            Batch.institute_id == institute_id,
+            Batch.is_active.is_(True),
+            Batch.teacher_user_id == teacher_user_id,
+        )
+        if (await session.execute(batch_stmt)).scalar_one_or_none() is None:
+            raise NotFoundError("Batch not found")
     stmt = delete(AiPracticePaper).where(
         AiPracticePaper.id == paper_id,
         AiPracticePaper.institute_id == institute_id,
     )
     res = await session.execute(stmt)
     if res.rowcount == 0:
-        raise NotFoundError("Practice paper nahi mila")
+        raise NotFoundError("Practice paper not found")
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _strip_question_answer_key(question: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a question dict with all answer-key fields stripped."""
+    return {
+        **question,
+        "correct_option_index": None,
+        "answer_key": "",
+        "explanation": "",
+    }
+
+
+def serialize_student_practice_paper(
+    paper: AiPracticePaper | AiPracticePaperRecord,
+    *,
+    batch_name: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Serialize an AI paper for the student portal, enforcing exam mode & time-lock."""
+    current_now = _ensure_utc(now) or datetime.now(UTC)
+    raw_questions = list(
+        getattr(paper, "questions_json", None)
+        if hasattr(paper, "questions_json")
+        else getattr(paper, "questions", []) or []
+    )
+    paper_mode = getattr(paper, "paper_mode", "practice") or "practice"
+    answer_key_released = bool(getattr(paper, "answer_key_released", False))
+    answer_key_visible = (paper_mode == "practice") or answer_key_released
+
+    start_at = _ensure_utc(getattr(paper, "scheduled_start_at", None))
+    end_at = _ensure_utc(getattr(paper, "scheduled_end_at", None))
+
+    is_before_start = start_at is not None and current_now < start_at
+    is_after_end = end_at is not None and current_now > end_at
+    is_locked = is_before_start or (is_after_end and not answer_key_visible)
+    lock_reason: str | None = None
+    if is_before_start:
+        lock_reason = "not_started"
+    elif is_locked:
+        lock_reason = "ended"
+
+    if is_locked:
+        questions_out: list[dict[str, Any]] = []
+    elif answer_key_visible:
+        questions_out = raw_questions
+    else:
+        questions_out = [_strip_question_answer_key(q) for q in raw_questions]
+
+    return {
+        "id": str(paper.id),
+        "batch_id": str(paper.batch_id),
+        "batch_name": batch_name,
+        "title": paper.title,
+        "class_level": paper.class_level,
+        "subject": paper.subject,
+        "topic": paper.topic,
+        "question_type": paper.question_type,
+        "difficulty": paper.difficulty,
+        "total_marks": paper.total_marks,
+        "questions": questions_out,
+        "question_count": len(raw_questions),
+        "generator_source": paper.generator_source,
+        "paper_mode": paper_mode,
+        "answer_key_released": answer_key_released,
+        "answer_key_visible": answer_key_visible,
+        "scheduled_start_at": start_at.isoformat() if start_at else None,
+        "scheduled_end_at": end_at.isoformat() if end_at else None,
+        "is_locked": is_locked,
+        "lock_reason": lock_reason,
+        "server_now": current_now.isoformat(),
+        "created_at": paper.created_at.isoformat(),
+    }
 
 
 async def get_student_stage4_portal_data(
@@ -946,23 +1120,398 @@ async def get_student_stage4_portal_data(
             )
             .order_by(AiPracticePaper.created_at.desc())
         )
+        now_utc = datetime.now(UTC)
         for paper in (await session.execute(paper_stmt)).scalars().all():
             papers_out.append(
-                {
-                    "id": str(paper.id),
-                    "batch_id": str(paper.batch_id),
-                    "batch_name": batch_name_map.get(paper.batch_id, ""),
-                    "title": paper.title,
-                    "class_level": paper.class_level,
-                    "subject": paper.subject,
-                    "topic": paper.topic,
-                    "question_type": paper.question_type,
-                    "difficulty": paper.difficulty,
-                    "total_marks": paper.total_marks,
-                    "questions": list(paper.questions_json or []),
-                    "generator_source": paper.generator_source,
-                    "created_at": paper.created_at.isoformat(),
-                }
+                serialize_student_practice_paper(
+                    paper,
+                    batch_name=batch_name_map.get(paper.batch_id, ""),
+                    now=now_utc,
+                )
             )
 
     return fees_out, papers_out
+
+
+@dataclass(frozen=True, slots=True)
+class BatchPromotionResult:
+    batch: BatchRecord
+    promoted_student_count: int
+    archived_session_id: UUID | None
+    session_label: str
+    carried_dues_count: int
+    carried_dues_total: float
+
+
+@dataclass(frozen=True, slots=True)
+class AcademicHistoryRecord:
+    id: UUID
+    institute_id: UUID
+    batch_id: UUID | None
+    session_label: str
+    old_batch_name: str
+    new_batch_name: str
+    archived_at: datetime
+    summary: dict[str, Any]
+
+
+async def promote_batch_and_archive_session(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    batch_id: UUID,
+    promoted_by_user_id: UUID,
+    new_name: str,
+    new_monthly_fee: float | None = None,
+    update_monthly_fee: bool = False,
+    teacher_user_id: UUID | None = None,
+    teacher_name: str | None = None,
+    update_teacher: bool = False,
+    schedule_text: str | None = None,
+    student_ids: list[UUID] | None = None,
+    session_label: str = "",
+    archive_prior_session: bool = True,
+) -> BatchPromotionResult:
+    """Promote a batch in 1 click, archive prior session history, reset attendance, and carry unpaid dues."""
+    batch = (
+        await session.execute(
+            select(Batch).where(
+                Batch.id == batch_id,
+                Batch.institute_id == institute_id,
+                Batch.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if batch is None:
+        raise NotFoundError("Batch not found")
+
+    old_batch_name = batch.name
+    now = datetime.now(UTC)
+    resolved_session_label = session_label.strip() or f"{now.year - 1}-{str(now.year)[-2:]}"
+
+    enrolled_students = (
+        await session.execute(
+            select(Student)
+            .join(BatchEnrollment, BatchEnrollment.student_id == Student.id)
+            .where(
+                BatchEnrollment.institute_id == institute_id,
+                BatchEnrollment.batch_id == batch.id,
+                Student.institute_id == institute_id,
+                Student.is_active.is_(True),
+            )
+            .order_by(Student.full_name.asc())
+        )
+    ).scalars().all()
+
+    if student_ids is not None:
+        selected_set = set(student_ids)
+        target_students = [s for s in enrolled_students if s.id in selected_set]
+    else:
+        target_students = list(enrolled_students)
+
+    target_ids = [s.id for s in target_students]
+    student_lookup = {s.id: s for s in target_students}
+
+    archived_session_id: UUID | None = None
+    carried_dues_count = 0
+    carried_dues_total = 0.0
+
+    if archive_prior_session:
+        # 1. Snapshot attendance per student in this batch
+        attendance_archive: list[dict[str, Any]] = []
+        if target_ids:
+            att_rows = (
+                await session.execute(
+                    select(AttendanceRecord.student_id, AttendanceRecord.status).where(
+                        AttendanceRecord.institute_id == institute_id,
+                        AttendanceRecord.batch_id == batch.id,
+                        AttendanceRecord.student_id.in_(target_ids),
+                    )
+                )
+            ).all()
+            att_counts: dict[UUID, dict[str, int]] = {}
+            for sid, st in att_rows:
+                bucket = att_counts.setdefault(
+                    sid, {"present": 0, "absent": 0, "late": 0, "total": 0}
+                )
+                bucket["total"] += 1
+                if st in ("present", "absent", "late"):
+                    bucket[st] += 1
+
+            for stu in target_students:
+                c = att_counts.get(stu.id, {"present": 0, "absent": 0, "late": 0, "total": 0})
+                attended = c["present"] + c["late"]
+                pct = round((attended / c["total"]) * 100) if c["total"] > 0 else 0
+                attendance_archive.append(
+                    {
+                        "student_id": str(stu.id),
+                        "student_name": stu.full_name,
+                        "roll_number": stu.roll_number,
+                        "present": c["present"],
+                        "absent": c["absent"],
+                        "late": c["late"],
+                        "total": c["total"],
+                        "percentage": pct,
+                    }
+                )
+
+        # 2. Snapshot tests & marks for this batch
+        tests_archive: list[dict[str, Any]] = []
+        batch_tests = (
+            await session.execute(
+                select(Test)
+                .where(Test.institute_id == institute_id, Test.batch_id == batch.id)
+                .order_by(Test.test_date.desc())
+            )
+        ).scalars().all()
+        batch_test_ids = [t.id for t in batch_tests]
+        if batch_test_ids and target_ids:
+            mark_rows = (
+                await session.execute(
+                    select(TestMark).where(
+                        TestMark.institute_id == institute_id,
+                        TestMark.test_id.in_(batch_test_ids),
+                        TestMark.student_id.in_(target_ids),
+                    )
+                )
+            ).scalars().all()
+            marks_by_test: dict[UUID, list[dict[str, Any]]] = {}
+            test_max_map = {t.id: float(t.max_marks) for t in batch_tests}
+            for m in mark_rows:
+                stu_obj = student_lookup.get(m.student_id)
+                max_m = test_max_map.get(m.test_id, 100.0)
+                obtained = float(m.marks_obtained)
+                pct = round((obtained / max_m) * 100) if max_m > 0 else 0
+                marks_by_test.setdefault(m.test_id, []).append(
+                    {
+                        "student_id": str(m.student_id),
+                        "student_name": stu_obj.full_name if stu_obj else "Student",
+                        "roll_number": stu_obj.roll_number if stu_obj else "",
+                        "marks_obtained": obtained,
+                        "max_marks": max_m,
+                        "percentage": pct,
+                        "remarks": m.remarks,
+                    }
+                )
+            for t in batch_tests:
+                t_marks = marks_by_test.get(t.id, [])
+                if t_marks:
+                    tests_archive.append(
+                        {
+                            "test_id": str(t.id),
+                            "title": t.title,
+                            "subject": getattr(t, "subject", "") or "",
+                            "test_date": t.test_date.isoformat(),
+                            "max_marks": float(t.max_marks),
+                            "marks": t_marks,
+                        }
+                    )
+
+        # 3. Snapshot paid fee receipts & carry forward unpaid dues
+        receipts_archive: list[dict[str, Any]] = []
+        if target_ids:
+            fee_rows = (
+                await session.execute(
+                    select(StudentFee).where(
+                        StudentFee.institute_id == institute_id,
+                        StudentFee.student_id.in_(target_ids),
+                    )
+                )
+            ).scalars().all()
+            for fee in fee_rows:
+                stu_obj = student_lookup.get(fee.student_id)
+                if fee.status == "paid":
+                    receipts_archive.append(
+                        {
+                            "fee_id": str(fee.id),
+                            "student_id": str(fee.student_id),
+                            "student_name": stu_obj.full_name if stu_obj else "Student",
+                            "fee_label": fee.fee_label,
+                            "billing_month": fee.billing_month,
+                            "amount": float(fee.amount),
+                            "paid_at": fee.paid_at.isoformat() if fee.paid_at else None,
+                            "payment_mode": fee.payment_mode,
+                            "receipt_number": fee.receipt_number,
+                        }
+                    )
+                else:
+                    fee.is_previous_session_due = True
+                    fee.session_label = resolved_session_label
+                    fee.updated_at = now
+                    carried_dues_count += 1
+                    carried_dues_total = round(carried_dues_total + float(fee.amount), 2)
+
+        # 4. Snapshot notices for this batch or institute-wide
+        notices_archive: list[dict[str, Any]] = []
+        notice_rows = (
+            await session.execute(
+                select(Notice)
+                .where(
+                    Notice.institute_id == institute_id,
+                    Notice.is_active.is_(True),
+                    or_(Notice.batch_id == batch.id, Notice.batch_id.is_(None)),
+                )
+                .order_by(Notice.created_at.desc())
+            )
+        ).scalars().all()
+        for n in notice_rows:
+            notices_archive.append(
+                {
+                    "notice_id": str(n.id),
+                    "title": n.title,
+                    "message": n.message,
+                    "priority": n.priority,
+                    "batch_id": str(n.batch_id) if n.batch_id else None,
+                    "created_at": n.created_at.isoformat(),
+                }
+            )
+
+        archive_id = uuid4()
+        archive_row = AcademicSessionArchive(
+            id=archive_id,
+            institute_id=institute_id,
+            batch_id=batch.id,
+            session_label=resolved_session_label,
+            old_batch_name=old_batch_name,
+            new_batch_name=new_name.strip(),
+            archived_by_user_id=promoted_by_user_id,
+            archived_at=now,
+            summary_json={
+                "student_ids": [str(sid) for sid in target_ids],
+                "promoted_student_count": len(target_ids),
+                "carried_dues_count": carried_dues_count,
+                "carried_dues_total": carried_dues_total,
+                "attendance": attendance_archive,
+                "tests": tests_archive,
+                "fee_receipts": receipts_archive,
+                "notices": notices_archive,
+            },
+        )
+        session.add(archive_row)
+        archived_session_id = archive_id
+
+        # 5. Reset attendance & marks for the promoted students so new session starts at 0%
+        if target_ids:
+            await session.execute(
+                delete(AttendanceRecord).where(
+                    AttendanceRecord.institute_id == institute_id,
+                    AttendanceRecord.batch_id == batch.id,
+                    AttendanceRecord.student_id.in_(target_ids),
+                )
+            )
+            if batch_test_ids:
+                await session.execute(
+                    delete(TestMark).where(
+                        TestMark.institute_id == institute_id,
+                        TestMark.test_id.in_(batch_test_ids),
+                        TestMark.student_id.in_(target_ids),
+                    )
+                )
+                if len(target_ids) == len(enrolled_students):
+                    await session.execute(
+                        delete(Test).where(
+                            Test.institute_id == institute_id,
+                            Test.id.in_(batch_test_ids),
+                        )
+                    )
+
+    # 6. Update batch details and promoted students
+    batch.name = new_name.strip()
+    if update_monthly_fee:
+        batch.monthly_fee = (
+            Decimal(str(round(new_monthly_fee, 2)))
+            if new_monthly_fee is not None
+            else None
+        )
+    if update_teacher:
+        batch.teacher_user_id = teacher_user_id
+        batch.teacher_name = (teacher_name or "").strip()
+    if schedule_text is not None:
+        batch.schedule_text = schedule_text.strip()
+    batch.updated_at = now
+
+    for stu in target_students:
+        stu.course = new_name.strip()
+        if update_monthly_fee and new_monthly_fee is not None:
+            stu.monthly_fee = Decimal(str(round(new_monthly_fee, 2)))
+        stu.updated_at = now
+
+    await session.flush()
+
+    return BatchPromotionResult(
+        batch=BatchRecord(
+            id=batch.id,
+            institute_id=batch.institute_id,
+            name=batch.name,
+            subject=batch.subject,
+            schedule_text=batch.schedule_text,
+            teacher_user_id=batch.teacher_user_id,
+            teacher_name=batch.teacher_name,
+            student_count=len(enrolled_students),
+            monthly_fee=float(batch.monthly_fee) if batch.monthly_fee is not None else None,
+        ),
+        promoted_student_count=len(target_students),
+        archived_session_id=archived_session_id,
+        session_label=resolved_session_label,
+        carried_dues_count=carried_dues_count,
+        carried_dues_total=carried_dues_total,
+    )
+
+
+async def list_academic_history(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    student_id: UUID | None = None,
+) -> list[AcademicHistoryRecord]:
+    """List archived academic sessions for an institute (optionally filtered to one student)."""
+    rows = (
+        await session.execute(
+            select(AcademicSessionArchive)
+            .where(AcademicSessionArchive.institute_id == institute_id)
+            .order_by(AcademicSessionArchive.archived_at.desc())
+        )
+    ).scalars().all()
+
+    results: list[AcademicHistoryRecord] = []
+    target_sid = str(student_id) if student_id is not None else None
+
+    for row in rows:
+        raw_summary = dict(row.summary_json or {})
+        if target_sid is not None:
+            stu_ids = [str(x) for x in raw_summary.get("student_ids", [])]
+            if target_sid not in stu_ids:
+                continue
+            filtered_att = [
+                a for a in raw_summary.get("attendance", []) if a.get("student_id") == target_sid
+            ]
+            filtered_tests = []
+            for t in raw_summary.get("tests", []):
+                t_marks = [m for m in t.get("marks", []) if m.get("student_id") == target_sid]
+                if t_marks:
+                    filtered_tests.append({**t, "marks": t_marks})
+            filtered_receipts = [
+                r for r in raw_summary.get("fee_receipts", []) if r.get("student_id") == target_sid
+            ]
+            summary_out = {
+                **raw_summary,
+                "attendance": filtered_att,
+                "tests": filtered_tests,
+                "fee_receipts": filtered_receipts,
+            }
+        else:
+            summary_out = raw_summary
+
+        results.append(
+            AcademicHistoryRecord(
+                id=row.id,
+                institute_id=row.institute_id,
+                batch_id=row.batch_id,
+                session_label=row.session_label,
+                old_batch_name=row.old_batch_name,
+                new_batch_name=row.new_batch_name,
+                archived_at=row.archived_at,
+                summary=summary_out,
+            )
+        )
+    return results

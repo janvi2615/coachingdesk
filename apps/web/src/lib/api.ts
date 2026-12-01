@@ -23,6 +23,7 @@ import type {
   PublicFeePaymentResponse,
   PublicInviteContextResponse,
   PublishedPaperItem,
+  PublishPaperPayload,
   SaveAttendancePayload,
   StaffMemberItem,
   StaffPinLoginResponse,
@@ -57,6 +58,7 @@ interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   accessToken?: string;
   instituteId?: string;
+  teacherMode?: boolean;
   body?: unknown;
 }
 
@@ -69,6 +71,9 @@ async function requestJson<T>(path: string, options: RequestOptions): Promise<T>
 
   if (options.instituteId) {
     headers["X-Institute-Id"] = options.instituteId;
+  }
+  if (options.teacherMode) {
+    headers["X-Teacher-Mode"] = "true";
   }
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -192,8 +197,12 @@ export function apiGetPublicInviteContext(instituteId: string, email = "") {
   return requestJson<PublicInviteContextResponse>(`/v1/public/invites/context?${query.toString()}`, {});
 }
 
-export function apiListBatches(accessToken: string, instituteId: string) {
-  return requestJson<{ batches: BatchItem[] }>("/v1/batches", { accessToken, instituteId });
+export function apiListBatches(accessToken: string, instituteId: string, teacherMode = false) {
+  return requestJson<{ batches: BatchItem[] }>("/v1/batches", {
+    accessToken,
+    instituteId,
+    teacherMode,
+  });
 }
 
 export function apiCreateBatch(
@@ -231,8 +240,39 @@ export function apiDeleteBatch(accessToken: string, instituteId: string, batchId
   });
 }
 
-export function apiListStudents(accessToken: string, instituteId: string) {
-  return requestJson<{ students: StudentItem[] }>("/v1/students", { accessToken, instituteId });
+export function apiPromoteBatch(
+  accessToken: string,
+  instituteId: string,
+  batchId: string,
+  payload: import("../types/api").PromoteBatchPayload,
+) {
+  return requestJson<import("../types/api").PromoteBatchResponse>(
+    `/v1/batches/${batchId}/promote`,
+    {
+      method: "POST",
+      accessToken,
+      instituteId,
+      body: payload,
+    },
+  );
+}
+
+export function apiListAcademicHistory(accessToken: string, instituteId: string) {
+  return requestJson<{ history: import("../types/api").AcademicHistoryItem[] }>(
+    "/v1/academic-history",
+    {
+      accessToken,
+      instituteId,
+    },
+  );
+}
+
+export function apiListStudents(accessToken: string, instituteId: string, teacherMode = false) {
+  return requestJson<{ students: StudentItem[] }>("/v1/students", {
+    accessToken,
+    instituteId,
+    teacherMode,
+  });
 }
 
 export function apiCreateStudent(
@@ -289,10 +329,11 @@ export function apiGetBatchAttendance(
   instituteId: string,
   batchId: string,
   dateStr: string,
+  teacherMode = false,
 ) {
   return requestJson<BatchAttendanceResponse>(
     `/v1/batches/${batchId}/attendance?date=${encodeURIComponent(dateStr)}`,
-    { accessToken, instituteId },
+    { accessToken, instituteId, teacherMode },
   );
 }
 
@@ -301,19 +342,27 @@ export function apiSaveBatchAttendance(
   instituteId: string,
   batchId: string,
   payload: SaveAttendancePayload,
+  teacherMode = false,
 ) {
   return requestJson<BatchAttendanceResponse>(`/v1/batches/${batchId}/attendance`, {
     method: "PUT",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiListBatchTests(accessToken: string, instituteId: string, batchId: string) {
+export function apiListBatchTests(
+  accessToken: string,
+  instituteId: string,
+  batchId: string,
+  teacherMode = false,
+) {
   return requestJson<{ tests: TestItem[] }>(`/v1/batches/${batchId}/tests`, {
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
@@ -322,19 +371,27 @@ export function apiCreateBatchTest(
   instituteId: string,
   batchId: string,
   payload: CreateTestPayload,
+  teacherMode = false,
 ) {
   return requestJson<{ test: TestItem }>(`/v1/batches/${batchId}/tests`, {
     method: "POST",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiListBatchMaterials(accessToken: string, instituteId: string, batchId: string) {
+export function apiListBatchMaterials(
+  accessToken: string,
+  instituteId: string,
+  batchId: string,
+  teacherMode = false,
+) {
   return requestJson<{ materials: StudyMaterialItem[] }>(`/v1/batches/${batchId}/materials`, {
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
@@ -343,20 +400,28 @@ export function apiCreateBatchMaterial(
   instituteId: string,
   batchId: string,
   payload: CreateMaterialPayload,
+  teacherMode = false,
 ) {
   return requestJson<{ material: StudyMaterialItem }>(`/v1/batches/${batchId}/materials`, {
     method: "POST",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiDeleteMaterial(accessToken: string, instituteId: string, materialId: string) {
+export function apiDeleteMaterial(
+  accessToken: string,
+  instituteId: string,
+  materialId: string,
+  teacherMode = false,
+) {
   return requestJson<void>(`/v1/materials/${materialId}`, {
     method: "DELETE",
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
@@ -479,19 +544,27 @@ export function apiGenerateAiPaper(
   accessToken: string,
   instituteId: string,
   payload: GeneratePaperPayload,
+  teacherMode = false,
 ) {
   return requestJson<{ paper: GeneratedPaperItem }>("/v1/ai-papers/generate", {
     method: "POST",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiListBatchAiPapers(accessToken: string, instituteId: string, batchId: string) {
+export function apiListBatchAiPapers(
+  accessToken: string,
+  instituteId: string,
+  batchId: string,
+  teacherMode = false,
+) {
   return requestJson<{ papers: PublishedPaperItem[] }>(`/v1/batches/${batchId}/ai-papers`, {
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
@@ -499,28 +572,53 @@ export function apiPublishBatchAiPaper(
   accessToken: string,
   instituteId: string,
   batchId: string,
-  payload: GeneratedPaperItem,
+  payload: PublishPaperPayload,
+  teacherMode = false,
 ) {
   return requestJson<{ paper: PublishedPaperItem }>(`/v1/batches/${batchId}/ai-papers`, {
     method: "POST",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiDeleteAiPaper(accessToken: string, instituteId: string, paperId: string) {
+export function apiToggleAiPaperAnswerKey(
+  accessToken: string,
+  instituteId: string,
+  paperId: string,
+  released: boolean,
+  teacherMode = false,
+) {
+  return requestJson<{ paper: PublishedPaperItem }>(`/v1/ai-papers/${paperId}/answer-key`, {
+    method: "PATCH",
+    accessToken,
+    instituteId,
+    teacherMode,
+    body: { released },
+  });
+}
+
+export function apiDeleteAiPaper(
+  accessToken: string,
+  instituteId: string,
+  paperId: string,
+  teacherMode = false,
+) {
   return requestJson<void>(`/v1/ai-papers/${paperId}`, {
     method: "DELETE",
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
-export function apiListNotices(accessToken: string, instituteId: string) {
+export function apiListNotices(accessToken: string, instituteId: string, teacherMode = false) {
   return requestJson<{ notices: NoticeItem[] }>("/v1/notices", {
     accessToken,
     instituteId,
+    teacherMode,
   });
 }
 
@@ -528,19 +626,27 @@ export function apiCreateNotice(
   accessToken: string,
   instituteId: string,
   payload: CreateNoticePayload,
+  teacherMode = false,
 ) {
   return requestJson<{ notice: NoticeItem }>("/v1/notices", {
     method: "POST",
     accessToken,
     instituteId,
+    teacherMode,
     body: payload,
   });
 }
 
-export function apiDeleteNotice(accessToken: string, instituteId: string, noticeId: string) {
+export function apiDeleteNotice(
+  accessToken: string,
+  instituteId: string,
+  noticeId: string,
+  teacherMode = false,
+) {
   return requestJson<void>(`/v1/notices/${noticeId}`, {
     method: "DELETE",
     accessToken,
     instituteId,
+    teacherMode,
   });
 }

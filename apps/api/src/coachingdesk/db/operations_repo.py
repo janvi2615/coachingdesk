@@ -193,6 +193,7 @@ class StudentRecord:
     batch_ids: list[UUID]
     login_pin: str = ""
     course: str = ""
+    monthly_fee: float | None = None
     attendance_percentage: int | None = None
     attendance_present: int = 0
     attendance_total: int = 0
@@ -402,7 +403,7 @@ async def get_public_invite_context(
             )
         ).scalar_one_or_none()
         if institute is None:
-            raise NotFoundError("Institute nahi mila")
+            raise NotFoundError("Institute not found")
 
         invite: StaffInvite | None = None
         if normalized_email:
@@ -560,7 +561,7 @@ async def create_staff_invite(
             )
         ).scalar_one_or_none()
         if existing_member is not None and existing_member.is_active:
-            raise ConflictError("Yeh teacher pehle se institute mein active hain.")
+            raise ConflictError("This teacher is already active in the institute.")
 
         if existing_member is None:
             member = InstituteMembership(
@@ -668,7 +669,7 @@ async def create_staff_invite(
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ConflictError("Is email par teacher pehle se invited hai.") from exc
+        raise ConflictError("A teacher with this email has already been invited.") from exc
 
     return StaffMemberRecord(
         id=invite.id,
@@ -693,7 +694,7 @@ async def authenticate_staff_by_pin(
     """Authenticate an invited/active teacher via WhatsApp mobile number + 4-digit PIN."""
     cleaned_pin = pin.strip()
     if not re.fullmatch(r"\d{4}", cleaned_pin):
-        raise InvalidCredentialsError("4-digit PIN sahi format mein daalein.")
+        raise InvalidCredentialsError("Please enter a valid 4-digit PIN.")
 
     target_last10 = extract_last10_digits(phone_raw)
     phone_e164 = normalize_phone_e164(phone_raw)
@@ -708,7 +709,7 @@ async def authenticate_staff_by_pin(
         ).first()
         if rpc_row is None:
             raise InvalidCredentialsError(
-                "Mobile number ya 4-digit Teacher PIN galat hai. Kripya owner se verify karein."
+                "Invalid mobile number or 4-digit Teacher PIN. Please verify with your institute owner."
             )
         return StaffPinAuthRecord(
             user_id=rpc_row.user_id,
@@ -779,7 +780,7 @@ async def authenticate_staff_by_pin(
     ]
     if not matching_invites:
         raise InvalidCredentialsError(
-            "Mobile number ya 4-digit Teacher PIN galat hai. Kripya owner se verify karein."
+            "Invalid mobile number or 4-digit Teacher PIN. Please verify with your institute owner."
         )
 
     primary = matching_invites[0]
@@ -965,7 +966,7 @@ async def update_staff_member(
         )
     ).scalar_one_or_none()
     if invite is None:
-        raise NotFoundError("Staff member ya invite nahi mila")
+        raise NotFoundError("Staff member or invite not found")
 
     if full_name is not None:
         formatted = format_proper_name(full_name)
@@ -1024,7 +1025,7 @@ async def delete_staff_member(
 
     if member is not None:
         if member.role == "owner":
-            raise ValidationError("Institute owner ko remove nahi kiya ja sakta.")
+            raise ValidationError("The institute owner cannot be removed.")
         member.is_active = False
         member.updated_at = now
         assigned = (
@@ -1053,7 +1054,7 @@ async def delete_staff_member(
         )
     ).scalar_one_or_none()
     if invite is None:
-        raise NotFoundError("Staff member ya invite nahi mila")
+        raise NotFoundError("Staff member or invite not found")
 
     await session.delete(invite)
     await session.flush()
@@ -1076,8 +1077,10 @@ def _batch_to_record(batch: Batch, student_count: int) -> BatchRecord:
 async def list_batches(
     session: AsyncSession,
     institute_id: UUID,
+    *,
+    teacher_user_id: UUID | None = None,
 ) -> list[BatchRecord]:
-    """Return all active batches in an institute with student counts via a single joined query."""
+    """Return active batches in an institute (optionally filtered strictly by assigned teacher)."""
     stmt = (
         select(
             Batch,
@@ -1088,9 +1091,10 @@ async def list_batches(
             (BatchEnrollment.batch_id == Batch.id) & (BatchEnrollment.institute_id == institute_id),
         )
         .where(Batch.institute_id == institute_id, Batch.is_active.is_(True))
-        .group_by(Batch.id)
-        .order_by(Batch.created_at.asc())
     )
+    if teacher_user_id is not None:
+        stmt = stmt.where(Batch.teacher_user_id == teacher_user_id)
+    stmt = stmt.group_by(Batch.id).order_by(Batch.created_at.asc())
     rows = (await session.execute(stmt)).all()
     return [_batch_to_record(batch, int(count)) for batch, count in rows]
 
@@ -1199,28 +1203,73 @@ async def delete_batch(
     await session.flush()
 
 
-async def _ensure_batch_exists(session: AsyncSession, institute_id: UUID, batch_id: UUID) -> Batch:
+async def _ensure_batch_exists(
+    session: AsyncSession,
+    institute_id: UUID,
+    batch_id: UUID,
+    *,
+    teacher_user_id: UUID | None = None,
+) -> Batch:
     stmt = select(Batch).where(
         Batch.id == batch_id,
         Batch.institute_id == institute_id,
         Batch.is_active.is_(True),
     )
+    if teacher_user_id is not None:
+        stmt = stmt.where(Batch.teacher_user_id == teacher_user_id)
     batch = (await session.execute(stmt)).scalar_one_or_none()
     if batch is None:
-        raise NotFoundError("Batch nahi mila")
+        raise NotFoundError("Batch not found")
     return batch
 
 
 async def list_students(
     session: AsyncSession,
     institute_id: UUID,
+    *,
+    teacher_user_id: UUID | None = None,
 ) -> list[StudentRecord]:
-    """List all active students in an institute with batch IDs and attendance percentage."""
-    students_stmt = (
-        select(Student)
-        .where(Student.institute_id == institute_id, Student.is_active.is_(True))
-        .order_by(Student.full_name.asc())
+    """List active students in an institute, optionally restricted to a teacher's assigned batches."""
+    assigned_batch_ids: list[UUID] | None = None
+    enrolled_student_ids: list[UUID] | None = None
+    if teacher_user_id is not None:
+        assigned_batch_ids = list(
+            (
+                await session.execute(
+                    select(Batch.id).where(
+                        Batch.institute_id == institute_id,
+                        Batch.is_active.is_(True),
+                        Batch.teacher_user_id == teacher_user_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not assigned_batch_ids:
+            return []
+        enrolled_student_ids = list(
+            (
+                await session.execute(
+                    select(BatchEnrollment.student_id).where(
+                        BatchEnrollment.institute_id == institute_id,
+                        BatchEnrollment.batch_id.in_(assigned_batch_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not enrolled_student_ids:
+            return []
+
+    students_stmt = select(Student).where(
+        Student.institute_id == institute_id,
+        Student.is_active.is_(True),
     )
+    if enrolled_student_ids is not None:
+        students_stmt = students_stmt.where(Student.id.in_(enrolled_student_ids))
+    students_stmt = students_stmt.order_by(Student.full_name.asc())
     students = (await session.execute(students_stmt)).scalars().all()
     if not students:
         return []
@@ -1236,6 +1285,8 @@ async def list_students(
     enroll_stmt = select(BatchEnrollment.student_id, BatchEnrollment.batch_id).where(
         BatchEnrollment.institute_id == institute_id
     )
+    if assigned_batch_ids is not None:
+        enroll_stmt = enroll_stmt.where(BatchEnrollment.batch_id.in_(assigned_batch_ids))
     batch_map: dict[UUID, list[UUID]] = {}
     for student_id, batch_id in (await session.execute(enroll_stmt)).all():
         batch_map.setdefault(student_id, []).append(batch_id)
@@ -1243,6 +1294,8 @@ async def list_students(
     att_stmt = select(AttendanceRecord.student_id, AttendanceRecord.status).where(
         AttendanceRecord.institute_id == institute_id
     )
+    if assigned_batch_ids is not None:
+        att_stmt = att_stmt.where(AttendanceRecord.batch_id.in_(assigned_batch_ids))
     att_stats: dict[UUID, list[int]] = {}
     for student_id, status_val in (await session.execute(att_stmt)).all():
         counts = att_stats.setdefault(student_id, [0, 0])
@@ -1264,6 +1317,11 @@ async def list_students(
                 parent_phone_e164=s.parent_phone_e164,
                 roll_number=s.roll_number,
                 course=getattr(s, "course", "") or "",
+                monthly_fee=(
+                    float(s.monthly_fee)
+                    if getattr(s, "monthly_fee", None) is not None
+                    else None
+                ),
                 batch_ids=batch_map.get(s.id, []),
                 login_pin=s.login_pin,
                 attendance_percentage=pct,
@@ -1284,13 +1342,19 @@ async def create_student(
     parent_phone_raw: str = "",
     roll_number: str = "",
     course: str = "",
+    monthly_fee: float | None = None,
     batch_id: UUID | None = None,
 ) -> StudentRecord:
     """Create a student in the institute and optionally enroll them in a batch."""
     phone_e164 = normalize_phone_e164(phone_raw)
     parent_phone_e164 = normalize_phone_e164(parent_phone_raw) if parent_phone_raw.strip() else ""
+    resolved_fee: Decimal | None = (
+        Decimal(str(round(monthly_fee, 2))) if monthly_fee is not None else None
+    )
     if batch_id is not None:
-        await _ensure_batch_exists(session, institute_id, batch_id)
+        batch_row = await _ensure_batch_exists(session, institute_id, batch_id)
+        if resolved_fee is None and getattr(batch_row, "monthly_fee", None) is not None:
+            resolved_fee = Decimal(str(round(float(batch_row.monthly_fee), 2)))
 
     now = datetime.now(UTC)
     login_pin = generate_login_pin()
@@ -1303,6 +1367,7 @@ async def create_student(
         parent_phone_e164=parent_phone_e164,
         roll_number=roll_number.strip(),
         course=course.strip(),
+        monthly_fee=resolved_fee,
         login_pin=login_pin,
         user_id=None,
         is_active=True,
@@ -1313,7 +1378,7 @@ async def create_student(
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ConflictError("Is mobile number se student pehle se registered hai.") from exc
+        raise ConflictError("A student with this mobile number is already registered.") from exc
 
     batch_ids: list[UUID] = []
     if batch_id is not None:
@@ -1338,6 +1403,7 @@ async def create_student(
         parent_phone_e164=student.parent_phone_e164,
         roll_number=student.roll_number,
         course=student.course,
+        monthly_fee=float(student.monthly_fee) if student.monthly_fee is not None else None,
         batch_ids=batch_ids,
         login_pin=student.login_pin,
     )
@@ -1354,7 +1420,10 @@ async def update_student(
     parent_phone_raw: str | None = None,
     roll_number: str | None = None,
     course: str | None = None,
+    monthly_fee: float | None = None,
+    clear_monthly_fee: bool = False,
     batch_ids: list[UUID] | None = None,
+    teacher_user_id: UUID | None = None,
 ) -> StudentRecord:
     """Update student profile fields and optionally replace batch enrollments."""
     student = (
@@ -1367,7 +1436,24 @@ async def update_student(
         )
     ).scalar_one_or_none()
     if student is None:
-        raise NotFoundError("Student nahi mila")
+        raise NotFoundError("Student not found")
+
+    if teacher_user_id is not None:
+        assigned_match = (
+            await session.execute(
+                select(BatchEnrollment.id)
+                .join(Batch, Batch.id == BatchEnrollment.batch_id)
+                .where(
+                    BatchEnrollment.institute_id == institute_id,
+                    BatchEnrollment.student_id == student_id,
+                    Batch.institute_id == institute_id,
+                    Batch.is_active.is_(True),
+                    Batch.teacher_user_id == teacher_user_id,
+                )
+            )
+        ).first()
+        if assigned_match is None:
+            raise NotFoundError("Student not found")
 
     now = datetime.now(UTC)
     if full_name is not None:
@@ -1384,12 +1470,16 @@ async def update_student(
         student.roll_number = roll_number.strip()
     if course is not None:
         student.course = course.strip()
+    if clear_monthly_fee:
+        student.monthly_fee = None
+    elif monthly_fee is not None:
+        student.monthly_fee = Decimal(str(round(monthly_fee, 2)))
     student.updated_at = now
 
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ConflictError("Is mobile number se student pehle se registered hai.") from exc
+        raise ConflictError("A student with this mobile number is already registered.") from exc
 
     if batch_ids is not None:
         unique_ids = list(dict.fromkeys(batch_ids))
@@ -1446,6 +1536,11 @@ async def update_student(
         parent_phone_e164=student.parent_phone_e164,
         roll_number=student.roll_number,
         course=getattr(student, "course", "") or "",
+        monthly_fee=(
+            float(student.monthly_fee)
+            if getattr(student, "monthly_fee", None) is not None
+            else None
+        ),
         batch_ids=final_batch_ids,
         login_pin=student.login_pin,
         attendance_percentage=pct,
@@ -1471,7 +1566,7 @@ async def delete_student(
         )
     ).scalar_one_or_none()
     if student is None:
-        raise NotFoundError("Student nahi mila")
+        raise NotFoundError("Student not found")
 
     student.is_active = False
     student.updated_at = datetime.now(UTC)
@@ -1499,7 +1594,7 @@ async def enroll_student_in_batch(
         Student.is_active.is_(True),
     )
     if (await session.execute(student_stmt)).scalar_one_or_none() is None:
-        raise NotFoundError("Student nahi mila")
+        raise NotFoundError("Student not found")
 
     existing_stmt = select(BatchEnrollment).where(
         BatchEnrollment.batch_id == batch_id,
@@ -1525,9 +1620,15 @@ async def list_batch_students(
     *,
     institute_id: UUID,
     batch_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> list[StudentRecord]:
     """List students enrolled in a batch."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     stmt = (
         select(Student)
         .join(BatchEnrollment, BatchEnrollment.student_id == Student.id)
@@ -1561,9 +1662,15 @@ async def get_batch_attendance(
     institute_id: UUID,
     batch_id: UUID,
     attendance_date: date,
+    teacher_user_id: UUID | None = None,
 ) -> list[AttendanceEntryRecord]:
     """Return batch students with their saved status for a date via a single joined query."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     stmt = (
         select(
             Student,
@@ -1611,9 +1718,15 @@ async def save_batch_attendance(
     attendance_date: date,
     marked_by_user_id: UUID,
     entries: list[tuple[UUID, str]],
+    teacher_user_id: UUID | None = None,
 ) -> list[AttendanceEntryRecord]:
     """Upsert attendance records for a batch on a single date."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     existing_stmt = select(AttendanceRecord).where(
         AttendanceRecord.institute_id == institute_id,
         AttendanceRecord.batch_id == batch_id,
@@ -1658,9 +1771,15 @@ async def list_batch_tests(
     *,
     institute_id: UUID,
     batch_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> list[TestRecord]:
     """List tests and student marks for a batch."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     tests_stmt = (
         select(Test)
         .where(Test.institute_id == institute_id, Test.batch_id == batch_id)
@@ -1718,9 +1837,15 @@ async def create_test_with_marks(
     test_date: date,
     max_marks: float,
     entries: list[tuple[UUID, float, str]],
+    teacher_user_id: UUID | None = None,
 ) -> TestRecord:
     """Create a test for a batch and save student marks."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     now = datetime.now(UTC)
     test = Test(
         id=uuid4(),
@@ -1772,9 +1897,15 @@ async def list_batch_materials(
     *,
     institute_id: UUID,
     batch_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> list[StudyMaterialRecord]:
     """List notes, sample papers, and homework for a batch."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     stmt = (
         select(StudyMaterial)
         .where(StudyMaterial.institute_id == institute_id, StudyMaterial.batch_id == batch_id)
@@ -1805,9 +1936,15 @@ async def create_study_material(
     material_type: str,
     description: str,
     resource_url: str,
+    teacher_user_id: UUID | None = None,
 ) -> StudyMaterialRecord:
     """Create a study material item for a batch."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    await _ensure_batch_exists(
+        session,
+        institute_id,
+        batch_id,
+        teacher_user_id=teacher_user_id,
+    )
     now = datetime.now(UTC)
     item = StudyMaterial(
         id=uuid4(),
@@ -1839,15 +1976,33 @@ async def delete_study_material(
     *,
     institute_id: UUID,
     material_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> None:
-    """Delete a study material item owned by the institute."""
+    """Delete a study material item owned by the institute (and assigned teacher if restricted)."""
+    if teacher_user_id is not None:
+        existing = (
+            await session.execute(
+                select(StudyMaterial).where(
+                    StudyMaterial.id == material_id,
+                    StudyMaterial.institute_id == institute_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            raise NotFoundError("Study material not found")
+        await _ensure_batch_exists(
+            session,
+            institute_id,
+            existing.batch_id,
+            teacher_user_id=teacher_user_id,
+        )
     stmt = delete(StudyMaterial).where(
         StudyMaterial.id == material_id,
         StudyMaterial.institute_id == institute_id,
     )
     res = await session.execute(stmt)
     if res.rowcount == 0:
-        raise NotFoundError("Study material nahi mila")
+        raise NotFoundError("Study material not found")
 
 
 async def authenticate_student_by_pin(
@@ -1859,7 +2014,7 @@ async def authenticate_student_by_pin(
     """Verify a student/parent mobile number (last 10 digits) and 4-digit PIN."""
     cleaned_pin = pin.strip()
     if not re.fullmatch(r"\d{4}", cleaned_pin):
-        raise InvalidCredentialsError("4-digit PIN sahi format mein daalein.")
+        raise InvalidCredentialsError("Please enter a valid 4-digit PIN.")
 
     target_last10 = extract_last10_digits(phone_raw)
 
@@ -1874,8 +2029,8 @@ async def authenticate_student_by_pin(
         ).first()
         if rpc_row is None:
             raise InvalidCredentialsError(
-                "Mobile number ya 4-digit PIN galat hai. "
-                "Kripya coaching se mila sahi number aur PIN daalein."
+                "Invalid mobile number or 4-digit PIN. "
+                "Please check the login details shared by your institute."
             )
         return StudentRecord(
             id=rpc_row.id,
@@ -1915,8 +2070,8 @@ async def authenticate_student_by_pin(
             )
 
     raise InvalidCredentialsError(
-        "Mobile number ya 4-digit PIN galat hai. "
-        "Kripya coaching se mila sahi number aur PIN daalein."
+        "Invalid mobile number or 4-digit PIN. "
+        "Please check the login details shared by your institute."
     )
 
 
@@ -2087,7 +2242,10 @@ async def get_student_overview(
                 }
             )
 
-    from coachingdesk.db.stage4_repo import get_student_stage4_portal_data
+    from coachingdesk.db.stage4_repo import (
+        get_student_stage4_portal_data,
+        list_academic_history,
+    )
 
     fees_list, practice_papers_list = await get_student_stage4_portal_data(
         session,
@@ -2096,6 +2254,26 @@ async def get_student_overview(
         batch_ids=batch_ids,
         batch_name_map=batch_name_map,
     )
+    academic_history_list: list[dict[str, object]] = []
+    for inst_id_item in institute_ids:
+        hist_records = await list_academic_history(
+            session,
+            institute_id=inst_id_item,
+            student_id=primary_student.id,
+        )
+        for hr in hist_records:
+            academic_history_list.append(
+                {
+                    "id": str(hr.id),
+                    "institute_id": str(hr.institute_id),
+                    "batch_id": str(hr.batch_id) if hr.batch_id else None,
+                    "session_label": hr.session_label,
+                    "old_batch_name": hr.old_batch_name,
+                    "new_batch_name": hr.new_batch_name,
+                    "archived_at": hr.archived_at.isoformat(),
+                    "summary": hr.summary,
+                }
+            )
 
     notices_list = []
     if institute_ids:
@@ -2154,6 +2332,7 @@ async def get_student_overview(
         "fees": fees_list,
         "practice_papers": practice_papers_list,
         "notices": notices_list,
+        "academic_history": academic_history_list,
     }
 
 
@@ -2161,15 +2340,35 @@ async def list_institute_notices(
     session: AsyncSession,
     *,
     institute_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> list[NoticeRecord]:
-    """List active notices for an institute, ordered newest first."""
+    """List active notices for an institute (filtered to assigned batches when in teacher mode)."""
     stmt = (
         select(Notice, Batch.name)
         .outerjoin(Batch, Batch.id == Notice.batch_id)
         .where(Notice.institute_id == institute_id, Notice.is_active.is_(True))
-        .order_by(Notice.created_at.desc())
-        .limit(50)
     )
+    if teacher_user_id is not None:
+        assigned_batch_ids = list(
+            (
+                await session.execute(
+                    select(Batch.id).where(
+                        Batch.institute_id == institute_id,
+                        Batch.is_active.is_(True),
+                        Batch.teacher_user_id == teacher_user_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if assigned_batch_ids:
+            stmt = stmt.where(
+                or_(Notice.batch_id.is_(None), Notice.batch_id.in_(assigned_batch_ids))
+            )
+        else:
+            stmt = stmt.where(Notice.batch_id.is_(None))
+    stmt = stmt.order_by(Notice.created_at.desc()).limit(50)
     rows = (await session.execute(stmt)).all()
     return [
         NoticeRecord(
@@ -2198,21 +2397,17 @@ async def create_notice(
     title: str,
     message: str,
     priority: str,
+    teacher_user_id: UUID | None = None,
 ) -> NoticeRecord:
     """Publish a notice for all batches or a specific batch in an institute."""
     batch_name = "All Batches"
     if batch_id is not None:
-        batch = (
-            await session.execute(
-                select(Batch).where(
-                    Batch.id == batch_id,
-                    Batch.institute_id == institute_id,
-                    Batch.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
-        if batch is None:
-            raise NotFoundError("Batch is institute mein nahi mila.")
+        batch = await _ensure_batch_exists(
+            session,
+            institute_id,
+            batch_id,
+            teacher_user_id=teacher_user_id,
+        )
         batch_name = batch.name
 
     now = datetime.now(UTC)
@@ -2250,6 +2445,7 @@ async def delete_notice(
     *,
     institute_id: UUID,
     notice_id: UUID,
+    teacher_user_id: UUID | None = None,
 ) -> None:
     """Soft-delete (deactivate) a notice belonging to this institute."""
     notice = (
@@ -2262,7 +2458,14 @@ async def delete_notice(
         )
     ).scalar_one_or_none()
     if notice is None:
-        raise NotFoundError("Notice is institute mein nahi mila.")
+        raise NotFoundError("Notice not found in this institute.")
+    if teacher_user_id is not None and notice.batch_id is not None:
+        await _ensure_batch_exists(
+            session,
+            institute_id,
+            notice.batch_id,
+            teacher_user_id=teacher_user_id,
+        )
     notice.is_active = False
     notice.updated_at = datetime.now(UTC)
     await session.flush()

@@ -19,8 +19,9 @@ export function buildAbsenteeAlertMessage(params: {
   instituteName: string;
 }): string {
   return (
-    `Namaste! Aapke ward ${params.studentName} aaj (${params.date}) ${params.batchName} ` +
-    `ki class mein absent rahe hain. Kripya dhyaan dein. - ${params.instituteName}`
+    `Hello, this is a gentle update from ${params.instituteName}. ` +
+    `${params.studentName} was marked absent for the ${params.batchName} class on ${params.date}. ` +
+    `Please let us know if everything is okay.`
   );
 }
 
@@ -70,10 +71,10 @@ export function buildStudentInviteMessage(params: {
   });
   const baseUrl = normalizeShareAppUrl(params.appUrl);
   return (
-    `Namaste ${params.studentName}! ${params.instituteName} ne aapko CoachingDesk Student Portal par add kiya hai.\n\n` +
-    `1-Click Direct Login Link:\n` +
+    `Hello ${params.studentName}! Welcome to ${params.instituteName} on CoachingDesk.\n\n` +
+    `You can check attendance, test marks, study notes, and fee receipts anytime using your 1-click login link:\n` +
     `${loginLink}\n\n` +
-    `Ya ${baseUrl} par "Student / Parent" tab mein login karein:\n` +
+    `Or open ${baseUrl}, select the "Student / Parent" tab, and sign in with:\n` +
     `Mobile Number: ${params.phoneE164}\n` +
     `4-Digit PIN: ${params.loginPin}`
   );
@@ -129,7 +130,7 @@ export function buildTeacherInviteMessage(params: {
 
   if (hasDirectCredentials) {
     const lines = [
-      `Namaste ${params.teacherName}! ${params.instituteName} ne aapko CoachingDesk par Teacher ke roop mein add kiya hai.`,
+      `Hello ${params.teacherName}! ${params.instituteName} has added you as a Teacher on CoachingDesk.`,
       ``,
       `Direct Login URL:`,
       rootUrl,
@@ -143,7 +144,7 @@ export function buildTeacherInviteMessage(params: {
     }
     if (params.phoneE164 && params.loginPin) {
       lines.push(``);
-      lines.push(`Ya "Owner / Teacher" tab mein Mobile + 4-Digit PIN se turant login karein:`);
+      lines.push(`Or visit the "Institute / Teacher" tab and sign in directly using your Mobile Number and 4-Digit PIN:`);
       lines.push(`Mobile Number: ${params.phoneE164}`);
       lines.push(`4-Digit PIN: ${params.loginPin}`);
       lines.push(
@@ -165,8 +166,8 @@ export function buildTeacherInviteMessage(params: {
       })
     : rootUrl;
   return (
-    `Namaste ${params.teacherName}! ${params.instituteName} ne aapko CoachingDesk par Teacher ke roop mein invite kiya hai.\n\n` +
-    `Account activate karne ke liye direct Sign Up link kholein aur apna password set karein (${params.email}):\n` +
+    `Hello ${params.teacherName}! ${params.instituteName} has invited you to join as a Teacher on CoachingDesk.\n\n` +
+    `Please open this sign-up link and set your password to activate your account (${params.email}):\n` +
     `${inviteLink}`
   );
 }
@@ -186,8 +187,7 @@ export function buildUpiPaymentLink(params: {
 
 export function buildFeePaymentUrl(appUrl: string, feeId: string): string {
   const baseUrl = normalizeShareAppUrl(appUrl);
-  const query = new URLSearchParams({ pay_fee: feeId });
-  return `${baseUrl}/?${query.toString()}`;
+  return `${baseUrl}/pay/${encodeURIComponent(feeId)}`;
 }
 
 export function buildFeeReminderMessage(params: {
@@ -204,18 +204,18 @@ export function buildFeeReminderMessage(params: {
   const amountText = `₹${params.amount.toLocaleString("en-IN")}`;
   const cleanPaymentUrl = (params.paymentUrl ?? "").trim();
   const baseLine =
-    `Namaste ${greetingName} ji! ${params.instituteName} se fee reminder:\n` +
+    `Hello ${greetingName}, this is a friendly fee reminder from ${params.instituteName}.\n\n` +
     `Student: ${params.studentName}\n` +
-    `Fee: ${params.feeLabel}\n` +
-    `Pending Amount: ${amountText}\n` +
+    `Fee Details: ${params.feeLabel}\n` +
+    `Amount Due: ${amountText}\n` +
     `Due Date: ${params.dueDate}`;
 
   const upiLine = (params.upiId ?? "").trim() ? `\nUPI ID: ${(params.upiId ?? "").trim()}` : "";
   return (
     `${baseLine}\n\n` +
-    `UPI QR Code scan karne, Pay karne aur UTR/Screenshot submit karne ke liye is link par click karein:\n` +
+    `Please open the link below to scan the UPI QR code, complete your payment, and submit your transaction reference or screenshot:\n` +
     `${cleanPaymentUrl}${upiLine}\n\n` +
-    `Dhanyavaad!`
+    `Thank you!`
   );
 }
 
@@ -233,15 +233,15 @@ export function buildFeeReceiptMessage(params: {
   const amountText = `₹${params.amount.toLocaleString("en-IN")}`;
   const modeLabel = (params.paymentMode || "upi").toUpperCase();
   return (
-    `Namaste ${greetingName} ji! ${params.instituteName} se aapki Fee Receipt:\n\n` +
+    `Hello ${greetingName}, thank you for your fee payment to ${params.instituteName}. Here are your fee receipt details:\n\n` +
     `Receipt No: ${params.receiptNumber || "PAID"}\n` +
     `Student: ${params.studentName}\n` +
-    `Details: ${params.feeLabel}\n` +
+    `Fee Details: ${params.feeLabel}\n` +
     `Amount Paid: ${amountText}\n` +
-    `Paid Date: ${params.paidDate}\n` +
+    `Payment Date: ${params.paidDate}\n` +
     `Payment Mode: ${modeLabel}\n` +
-    `Status: PAID ✅\n\n` +
-    `Dhanyavaad!`
+    `Status: PAID\n\n` +
+    `Thank you!`
   );
 }
 
@@ -260,7 +260,7 @@ export function buildTestResultMessage(params: {
   const subjectLine = params.subject?.trim() ? `\nSubject: ${params.subject.trim()}` : "";
   const remarkLine = params.remarks?.trim() ? `\nTeacher Remark: ${params.remarks.trim()}` : "";
   return (
-    `Namaste! ${params.instituteName || "CoachingDesk"} se Test Result Update:\n\n` +
+    `Hello, here is the test result update from ${params.instituteName || "CoachingDesk"}:\n\n` +
     `Student: ${params.studentName}\n` +
     `Test: ${params.testTitle}${subjectLine}\n` +
     `Batch: ${params.batchName}\n` +

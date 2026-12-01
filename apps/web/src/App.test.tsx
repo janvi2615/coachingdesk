@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -119,7 +119,7 @@ describe("CoachingDesk Web UI", () => {
     await user.type(screen.getByLabelText("4-Digit Login PIN"), "4829");
     await user.click(screen.getByRole("button", { name: "Student Portal Login" }));
 
-    expect(await screen.findByText("Namaste, Aarav Sharma")).toBeInTheDocument();
+    expect(await screen.findByText("Welcome, Aarav Sharma")).toBeInTheDocument();
     expect(screen.getByText("90%")).toBeInTheDocument();
 
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -174,7 +174,7 @@ describe("CoachingDesk Web UI", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("Namaste, Diya Verma")).toBeInTheDocument();
+    expect(await screen.findByText("Welcome, Diya Verma")).toBeInTheDocument();
     expect(window.location.search).toBe("");
   });
 
@@ -341,6 +341,7 @@ describe("CoachingDesk Web UI", () => {
 
     const studentsTab = await screen.findByRole("tab", { name: /Students \(1\)/i });
     await user.click(studentsTab);
+    await user.click(await screen.findByRole("button", { name: /Unassigned Students/i }));
 
     expect(await screen.findByText("Meera Joshi")).toBeInTheDocument();
     expect(screen.getByText("PIN: 7391")).toBeInTheDocument();
@@ -576,7 +577,7 @@ describe("CoachingDesk Web UI", () => {
 
     const reminderLink = screen.getByRole("link", { name: /Send Fee Reminder/i });
     const decodedReminder = decodeURIComponent(reminderLink.getAttribute("href") ?? "");
-    expect(decodedReminder).toContain("https://coachingdesk.in/?pay_fee=fee-pend-2");
+    expect(decodedReminder).toContain("https://coachingdesk.in/pay/fee-pend-2");
     expect(decodedReminder).not.toContain("upi://");
   });
 
@@ -654,8 +655,8 @@ describe("CoachingDesk Web UI", () => {
                     name: "Class 12 Physics",
                     subject: "Physics",
                     schedule_text: "4 PM - 5 PM",
-                    teacher_user_id: null,
-                    teacher_name: "",
+                    teacher_user_id: "owner-1",
+                    teacher_name: "Rahul Sharma",
                     student_count: 1,
                     monthly_fee: 1500,
                   },
@@ -806,7 +807,9 @@ describe("CoachingDesk Web UI", () => {
     await user.type(screen.getByLabelText("Student Mobile (Login Number)"), "9988776655");
     await user.type(screen.getByLabelText("Parent WhatsApp Mobile"), "9988776655");
     expect(
-      await screen.findByText(/Student Mobile aur Parent WhatsApp Mobile ek hi number hai/i),
+      await screen.findByText(
+        /Student mobile and Parent WhatsApp mobile are the same — alerts will be sent to this number/i,
+      ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close modal" }));
 
@@ -1009,7 +1012,7 @@ describe("CoachingDesk Web UI", () => {
 
     // + Add Student Fee shows ALL students formatted with Batch & Roll No and search filter
     await user.click(screen.getByRole("button", { name: /Add Student Fee/i }));
-    const studentSelect = screen.getByLabelText("Student Chunein");
+    const studentSelect = screen.getByLabelText("Select Student");
     expect(studentSelect).toHaveTextContent("Aarav Sharma (Class 12 - R-101)");
     expect(studentSelect).toHaveTextContent("Diya Verma (Class 12 - R-102)");
 
@@ -1294,7 +1297,7 @@ describe("CoachingDesk Web UI", () => {
                   name: "Class 12 Physics",
                   subject: "Physics",
                   schedule_text: "8 AM",
-                  teacher_user_id: null,
+                  teacher_user_id: "u-owner",
                   teacher_name: "Rohan Sir",
                   student_count: 1,
                 },
@@ -1424,6 +1427,7 @@ describe("CoachingDesk Web UI", () => {
 
     render(<App />);
     await user.click(await screen.findByRole("tab", { name: /^Students/ }));
+    await user.click(await screen.findByRole("button", { name: /Class 12 Physics/i }));
     await user.click(await screen.findByRole("button", { name: "Details" }));
 
     const stuDialog = await screen.findByRole("dialog", {
@@ -1657,7 +1661,7 @@ describe("CoachingDesk Web UI", () => {
     ).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: /Generate Current Month Fees Now/i }));
-    expect(await screen.findByText(/1 students ki pending fee generate ho gayi/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Generated pending fees for 1 student/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Download Receipt \(PDF\)/i }));
     expect(openSpy).toHaveBeenCalled();
@@ -1670,8 +1674,1067 @@ describe("CoachingDesk Web UI", () => {
     const waLinks = await screen.findAllByRole("link", { name: /Send Absent WhatsApp Alert|WhatsApp/i });
     const absentHref = waLinks[0]?.getAttribute("href") ?? "";
     expect(absentHref).toContain("wa.me/919876543211");
-    expect(decodeURIComponent(absentHref)).toContain("Aapke ward Aarav Sharma aaj");
-    expect(decodeURIComponent(absentHref)).toContain("absent rahe hain");
+    expect(decodeURIComponent(absentHref)).toContain("Aarav Sharma was marked absent");
     openSpy.mockRestore();
   }, 15000);
+
+  it("clears all storage and prevents stale Supabase Owner session from hijacking Teacher or Student login", async () => {
+    const user = userEvent.setup();
+    type AuthCb = (event: string, session: { access_token: string } | null) => void;
+    const authCallbacks: AuthCb[] = [];
+    mockOnAuthStateChange.mockImplementation((cb: AuthCb) => {
+      authCallbacks.push(cb);
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: "stale-owner-supabase-jwt" } },
+    });
+
+    window.localStorage.setItem("sb-demo-auth-token", '{"access_token":"stale-owner"}');
+    window.localStorage.setItem("coachingdesk.custom.cache", "stale");
+    window.sessionStorage.setItem("coachingdesk.temp.cache", "stale");
+
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const authHeader = new Headers(init?.headers).get("Authorization") ?? "";
+      if (url.endsWith("/v1/me")) {
+        if (authHeader.includes("staff-pin-jwt-1")) {
+          return {
+            ok: true,
+            text: async () =>
+              JSON.stringify({
+                user: { id: "teacher-1", email: "priya@apex.in" },
+                memberships: [
+                  {
+                    institute_id: "inst-1",
+                    institute_name: "Apex Coaching",
+                    institute_slug: "apex-coaching",
+                    role: "faculty",
+                  },
+                ],
+              }),
+          };
+        }
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              user: { id: "owner-1", email: "owner@apex.in" },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "owner",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/auth/staff-pin-login")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              access_token: "staff-pin-jwt-1",
+              token_type: "bearer",
+              staff: {
+                user_id: "teacher-1",
+                full_name: "Priya Teacher",
+                email: "priya@apex.in",
+                phone_e164: "+919876500001",
+              },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "faculty",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches")) {
+        return { ok: true, text: async () => JSON.stringify({ batches: [] }) };
+      }
+      return {
+        ok: true,
+        text: async () => JSON.stringify({ students: [], staff: [], fees: [], entries: [], tests: [], materials: [], notices: [] }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    expect(await screen.findByText("Owner Control Center")).toBeInTheDocument();
+
+    // Sign out must clear all localStorage + sessionStorage keys and call Supabase signOut
+    await user.click(screen.getByRole("button", { name: /Sign Out/i }));
+    expect(await screen.findByRole("button", { name: "Institute / Teacher Sign In" })).toBeInTheDocument();
+    expect(mockSignOut).toHaveBeenCalledWith({ scope: "local" });
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+
+    // Log in with Teacher PIN -> active Teacher view must NOT revert if a stale Supabase SIGNED_IN event fires
+    await user.click(screen.getByRole("button", { name: "Mobile & 4-Digit PIN" }));
+    await user.type(screen.getByLabelText("Teacher Registered Mobile Number"), "9876500001");
+    await user.type(screen.getByLabelText("4-Digit Teacher PIN"), "4829");
+    await user.click(screen.getByRole("button", { name: "Teacher PIN Login" }));
+
+    expect(
+      await screen.findByText("No batches assigned yet. Please assign a batch from the Owner Dashboard."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Owner Control Center")).not.toBeInTheDocument();
+
+    // Simulate delayed Supabase Owner session event arriving in the background
+    for (const cb of authCallbacks) {
+      cb("SIGNED_IN", { access_token: "stale-owner-supabase-jwt" });
+    }
+    await waitFor(() => {
+      expect(screen.queryByText("Owner Control Center")).not.toBeInTheDocument();
+      expect(screen.getByText("Teacher Workspace")).toBeInTheDocument();
+    });
+  });
+
+  it("strictly filters batches to assigned_teacher_id in Teacher mode and shows empty guidance when none assigned", async () => {
+    const user = userEvent.setup();
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: "owner-token" } },
+    });
+
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const isTeacherMode = headers.get("X-Teacher-Mode") === "true";
+
+      if (url.endsWith("/v1/me")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              user: { id: "owner-1", email: "owner@apex.in" },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "owner",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches")) {
+        // Simulate server still returning all batches; frontend + X-Teacher-Mode both enforce isolation
+        expect(headers.get("X-Teacher-Mode")).toBe(isTeacherMode ? "true" : null);
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              batches: [
+                {
+                  id: "b-other",
+                  institute_id: "inst-1",
+                  name: "Other Teacher Batch",
+                  subject: "Chemistry",
+                  schedule_text: "10 AM",
+                  teacher_user_id: "other-teacher-99",
+                  teacher_name: "Other Sir",
+                  student_count: 5,
+                },
+                {
+                  id: "b-unassigned",
+                  institute_id: "inst-1",
+                  name: "Unassigned Batch",
+                  subject: "Biology",
+                  schedule_text: "11 AM",
+                  teacher_user_id: null,
+                  teacher_name: "",
+                  student_count: 3,
+                },
+              ],
+            }),
+        };
+      }
+      return {
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            students: [],
+            staff: [],
+            fees: [],
+            notices: [],
+            entries: [],
+            tests: [],
+            materials: [],
+          }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    expect(await screen.findByText("Other Teacher Batch")).toBeInTheDocument();
+    expect(screen.getByText("Unassigned Batch")).toBeInTheDocument();
+
+    // Owner swaps to Teacher View -> neither Other Teacher Batch nor Unassigned Batch can appear
+    await user.click(screen.getByRole("button", { name: /Switch to Teacher View/i }));
+    expect(
+      await screen.findByText("No batches assigned yet. Please assign a batch from the Owner Dashboard."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Other Teacher Batch")).not.toBeInTheDocument();
+    expect(screen.queryByText("Unassigned Batch")).not.toBeInTheDocument();
+
+    // Return to Owner Dashboard from empty state button
+    await user.click(screen.getByRole("button", { name: "Back to Owner Dashboard" }));
+    expect(await screen.findByText("Owner Control Center")).toBeInTheDocument();
+  });
+
+  it("cleans up Teacher & Owner summary cards per tab and organizes Students tab into Class Folders with Global Search", async () => {
+    const user = userEvent.setup();
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: "owner-token" } },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/me")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              user: { id: "u-owner", email: "owner@example.com" },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "owner",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              batches: [
+                {
+                  id: "b-1",
+                  institute_id: "inst-1",
+                  name: "Class 10 Maths",
+                  subject: "Maths",
+                  schedule_text: "9 AM",
+                  teacher_user_id: "u-owner",
+                  teacher_name: "Owner Sir",
+                  student_count: 1,
+                  monthly_fee: 1500,
+                },
+                {
+                  id: "b-2",
+                  institute_id: "inst-1",
+                  name: "Class 12 Physics",
+                  subject: "Physics",
+                  schedule_text: "5 PM",
+                  teacher_user_id: "u-owner",
+                  teacher_name: "Owner Sir",
+                  student_count: 1,
+                  monthly_fee: 2000,
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/students")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              students: [
+                {
+                  id: "s-1",
+                  institute_id: "inst-1",
+                  full_name: "Riya Patel",
+                  phone_e164: "+919800011111",
+                  parent_name: "Suresh Patel",
+                  parent_phone_e164: "+919800011112",
+                  roll_number: "M-01",
+                  course: "Class 10",
+                  login_pin: "1234",
+                  batch_ids: ["b-1"],
+                },
+                {
+                  id: "s-2",
+                  institute_id: "inst-1",
+                  full_name: "Kabir Singh",
+                  phone_e164: "+919800022222",
+                  parent_name: "Vikram Singh",
+                  parent_phone_e164: "+919800022223",
+                  roll_number: "P-02",
+                  course: "Class 12",
+                  login_pin: "5678",
+                  batch_ids: ["b-2"],
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/staff")) {
+        return { ok: true, text: async () => JSON.stringify({ staff: [] }) };
+      }
+      if (url.endsWith("/v1/fees")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              fees: [],
+              summary: {
+                total_collected: 0,
+                total_pending: 0,
+                paid_count: 0,
+                pending_count: 0,
+                verification_pending_count: 0,
+              },
+            }),
+        };
+      }
+      if (url.endsWith("/v1/fees/settings")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              settings: { institute_id: "inst-1", upi_id: "", payee_name: "", qr_image_url: "" },
+            }),
+        };
+      }
+      return {
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            notices: [],
+            entries: [],
+            tests: [],
+            materials: [],
+            papers: [],
+          }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    // 1. Owner Dashboard: 4 summary cards visible on Batches (Overview) tab
+    expect(await screen.findByText("Setup Status")).toBeInTheDocument();
+    expect(screen.getByText("Active Batches")).toBeInTheDocument();
+    expect(screen.getByText("Total Students")).toBeInTheDocument();
+    expect(screen.getByText("Teachers & Staff")).toBeInTheDocument();
+
+    // Hidden on Students, Fees & UPI, Staff, Tests & Marks, Notices tabs
+    await user.click(screen.getByRole("tab", { name: /^Students/i }));
+    expect(screen.queryByText("Setup Status")).not.toBeInTheDocument();
+
+    // 2. Students Tab Class Folder View + Global Search
+    const searchInput = screen.getByPlaceholderText(
+      "Search any student by name, roll no, or phone...",
+    );
+    expect(searchInput).toBeInTheDocument();
+
+    // Class folder cards shown, flat student list hidden initially
+    expect(screen.getAllByText("1 Student")).toHaveLength(2);
+    expect(screen.getByText("₹1500/mo")).toBeInTheDocument();
+    expect(screen.getByText("₹2000/mo")).toBeInTheDocument();
+    expect(screen.queryByText("Riya Patel")).not.toBeInTheDocument();
+    expect(screen.queryByText("Kabir Singh")).not.toBeInTheDocument();
+
+    // Click Class 10 Maths folder -> shows only Riya Patel + Back to All Classes button
+    await user.click(screen.getByRole("button", { name: /Class 10 Maths/i }));
+    expect(screen.getByText("Riya Patel")).toBeInTheDocument();
+    expect(screen.queryByText("Kabir Singh")).not.toBeInTheDocument();
+
+    // Back to All Classes returns to folder cards
+    await user.click(screen.getByRole("button", { name: /Back to All Classes/i }));
+    expect(screen.queryByText("Riya Patel")).not.toBeInTheDocument();
+
+    // Global Search finds Kabir Singh across all classes
+    await user.type(searchInput, "P-02");
+    expect(screen.getByText("Kabir Singh")).toBeInTheDocument();
+    expect(screen.queryByText("Riya Patel")).not.toBeInTheDocument();
+
+    // Verify summary cards hidden on Fees, Staff, Tests, Notices
+    for (const tabPattern of [/Fees & UPI/i, /^Staff/i, /Tests & Marks/i, /^Notices/i]) {
+      await user.click(screen.getByRole("tab", { name: tabPattern }));
+      expect(screen.queryByText("Setup Status")).not.toBeInTheDocument();
+    }
+
+    // 3. Switch to Teacher View -> summary cards visible on Attendance, hidden on Marks/Notes/AI Paper/Notices
+    await user.click(screen.getByRole("button", { name: /Switch to Teacher View/i }));
+    expect(await screen.findByText("Today's Attendance")).toBeInTheDocument();
+    expect(screen.getByText("Total Enrollments")).toBeInTheDocument();
+
+    for (const teacherTab of [/^Marks/i, /^Notes/i, /^AI Paper/i, /^Notices/i]) {
+      await user.click(screen.getByRole("tab", { name: teacherTab }));
+      expect(screen.queryByText("Today's Attendance")).not.toBeInTheDocument();
+      expect(screen.queryByText("Total Enrollments")).not.toBeInTheDocument();
+      // Batch switcher pills stay visible
+      expect(screen.getByText("Class 10 Maths")).toBeInTheDocument();
+    }
+  });
+
+  it("renders direct /pay/:invoiceId exact-amount UPI payment link page", async () => {
+    window.history.replaceState({}, "", "/pay/inv-999");
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/public/fees/inv-999")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              student_name: "Ananya Verma",
+              fee: {
+                id: "inv-999",
+                institute_id: "inst-1",
+                institute_name: "Apex Coaching",
+                upi_id: "apex@upi",
+                upi_payee_name: "Apex Coaching",
+                upi_qr_image_url: "",
+                fee_label: "December 2026 - Monthly Tuition Fee",
+                billing_month: "2026-12",
+                amount: 2200,
+                due_date: "2026-12-10",
+                status: "pending",
+                paid_at: null,
+                payment_mode: "",
+                receipt_number: "",
+                utr_number: "",
+                payment_proof_url: "",
+                proof_submitted_at: null,
+                notes: "",
+              },
+            }),
+        };
+      }
+      return { ok: true, text: async () => JSON.stringify({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    expect(await screen.findByText("Ananya Verma")).toBeInTheDocument();
+    expect(screen.getByText(/December 2026 - Monthly Tuition Fee/i)).toBeInTheDocument();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("supports Step 4: Batch Fee Folders, Expandable Pending Breakdown, UPI/Cash Mode Buttons, Batch Promotion, and Academic History", async () => {
+    const user = userEvent.setup();
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: "owner-token" } },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/me")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              user: { id: "u-owner", email: "owner@example.com" },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "owner",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              batches: [
+                {
+                  id: "b-8",
+                  institute_id: "inst-1",
+                  name: "Class 8",
+                  subject: "Maths",
+                  schedule_text: "4:00 PM",
+                  teacher_user_id: null,
+                  teacher_name: "Meera Nair",
+                  student_count: 1,
+                  monthly_fee: 2000,
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/students")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              students: [
+                {
+                  id: "s-1",
+                  institute_id: "inst-1",
+                  full_name: "Rohan Das",
+                  phone_e164: "+919876543210",
+                  parent_name: "Amit Das",
+                  parent_phone_e164: "+919876543211",
+                  roll_number: "8-01",
+                  course: "Class 8",
+                  monthly_fee: 2000,
+                  login_pin: "4321",
+                  batch_ids: ["b-8"],
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/fees")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              settings: {
+                institute_id: "inst-1",
+                upi_id: "apex@upi",
+                upi_payee_name: "Apex Coaching",
+                default_monthly_fee: 2000,
+                upi_qr_image_url: "",
+                auto_generate_monthly_fees: true,
+                fee_due_day: 10,
+                institute_address: "Jaipur",
+              },
+              summary: {
+                total_collected: 3000,
+                upi_collected: 2000,
+                cash_collected: 1000,
+                bank_collected: 0,
+                total_pending: 2000,
+                paid_count: 2,
+                pending_count: 1,
+                verification_pending_count: 0,
+              },
+              fees: [
+                {
+                  id: "f-paid-upi",
+                  institute_id: "inst-1",
+                  student_id: "s-1",
+                  student_name: "Rohan Das",
+                  roll_number: "8-01",
+                  phone_e164: "+919876543210",
+                  parent_name: "Amit Das",
+                  parent_phone_e164: "+919876543211",
+                  fee_label: "Nov Fee",
+                  billing_month: "2026-11",
+                  amount: 2000,
+                  due_date: "2026-11-10",
+                  status: "paid",
+                  paid_at: "2026-11-05T10:00:00Z",
+                  payment_mode: "upi",
+                  receipt_number: "RCP-2026-1001",
+                  utr_number: "",
+                  payment_proof_url: "",
+                  proof_submitted_at: null,
+                  batch_names: ["Class 8"],
+                  notes: "",
+                  created_at: "2026-11-01T10:00:00Z",
+                },
+                {
+                  id: "f-paid-cash",
+                  institute_id: "inst-1",
+                  student_id: "s-1",
+                  student_name: "Rohan Das",
+                  roll_number: "8-01",
+                  phone_e164: "+919876543210",
+                  parent_name: "Amit Das",
+                  parent_phone_e164: "+919876543211",
+                  fee_label: "Oct Fee",
+                  billing_month: "2026-10",
+                  amount: 1000,
+                  due_date: "2026-10-10",
+                  status: "paid",
+                  paid_at: "2026-10-05T10:00:00Z",
+                  payment_mode: "cash",
+                  receipt_number: "RCP-2026-1000",
+                  utr_number: "",
+                  payment_proof_url: "",
+                  proof_submitted_at: null,
+                  batch_names: ["Class 8"],
+                  notes: "",
+                  created_at: "2026-10-01T10:00:00Z",
+                },
+                {
+                  id: "f-pend",
+                  institute_id: "inst-1",
+                  student_id: "s-1",
+                  student_name: "Rohan Das",
+                  roll_number: "8-01",
+                  phone_e164: "+919876543210",
+                  parent_name: "Amit Das",
+                  parent_phone_e164: "+919876543211",
+                  fee_label: "Dec Fee",
+                  billing_month: "2026-12",
+                  amount: 2000,
+                  due_date: "2026-12-10",
+                  status: "pending",
+                  paid_at: null,
+                  payment_mode: "",
+                  receipt_number: "",
+                  utr_number: "",
+                  payment_proof_url: "",
+                  proof_submitted_at: null,
+                  batch_names: ["Class 8"],
+                  notes: "",
+                  is_previous_session_due: true,
+                  session_label: "2025-26",
+                  created_at: "2026-12-01T10:00:00Z",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/academic-history")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              history: [
+                {
+                  id: "hist-1",
+                  institute_id: "inst-1",
+                  batch_id: "b-8",
+                  session_label: "2025-26",
+                  old_batch_name: "Class 7",
+                  new_batch_name: "Class 8",
+                  archived_at: "2026-04-01T10:00:00Z",
+                  summary: {
+                    promoted_student_count: 1,
+                    carried_dues_count: 1,
+                    carried_dues_total: 2000,
+                    attendance: [
+                      {
+                        student_id: "s-1",
+                        student_name: "Rohan Das",
+                        roll_number: "8-01",
+                        present: 18,
+                        absent: 2,
+                        late: 0,
+                        total: 20,
+                        percentage: 90,
+                      },
+                    ],
+                    tests: [],
+                    fee_receipts: [],
+                    notices: [],
+                  },
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches/b-8/promote") && init?.method === "POST") {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              batch: {
+                id: "b-8",
+                institute_id: "inst-1",
+                name: "Class 9",
+                subject: "Maths",
+                schedule_text: "4:00 PM",
+                teacher_user_id: null,
+                teacher_name: "Meera Nair",
+                student_count: 1,
+                monthly_fee: 2500,
+              },
+              promoted_student_count: 1,
+              archived_session_id: "hist-2",
+              session_label: "2025-26",
+              carried_dues_count: 1,
+              carried_dues_total: 2000,
+            }),
+        };
+      }
+      if (url.endsWith("/v1/staff")) {
+        return { ok: true, text: async () => JSON.stringify({ staff: [] }) };
+      }
+      if (url.endsWith("/v1/notices")) {
+        return { ok: true, text: async () => JSON.stringify({ notices: [] }) };
+      }
+      return { ok: true, text: async () => JSON.stringify({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    expect(await screen.findByText("Class 8")).toBeInTheDocument();
+
+    // 1. Open Promote / Bulk Update Batch modal
+    await user.click(screen.getByRole("button", { name: /^Promote \/ Bulk Update Batch$/i }));
+    expect(await screen.findByRole("dialog", { name: /Promote or Bulk Update Batch/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Confirm 1-Click Promotion/i }));
+    expect(await screen.findByText(/Promoted 1 student\(s\) to Class 9!/i)).toBeInTheDocument();
+
+    // 2. Fees & UPI tab: Due Date label, UPI vs Cash split, Expandable Pending, 3 mode buttons, Previous Session Dues
+    await user.click(screen.getByRole("tab", { name: /Fees & UPI/i }));
+    expect(await screen.findByText(/Monthly Fee Due Date \(e\.g\., 10th of every month\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/UPI: ₹2,000/i)).toBeInTheDocument();
+    expect(screen.getByText(/Cash: ₹1,000/i)).toBeInTheDocument();
+    expect(screen.getByText(/Previous Session Dues \(2025-26\)/i)).toBeInTheDocument();
+
+    // Expand Total Pending card
+    await user.click(screen.getByRole("button", { name: /Total Pending/i }));
+    expect(await screen.findByText(/Batch-Wise Pending Breakdown/i)).toBeInTheDocument();
+    expect(screen.getByText(/Student-Wise Pending Breakdown/i)).toBeInTheDocument();
+
+    // 3 mode buttons on pending fee row
+    const modeGroup = screen.getByRole("group", { name: /Payment mode for Rohan Das/i });
+    expect(within(modeGroup).getByRole("button", { name: "UPI" })).toBeInTheDocument();
+    expect(within(modeGroup).getByRole("button", { name: "Cash" })).toBeInTheDocument();
+    expect(within(modeGroup).getByRole("button", { name: "Bank" })).toBeInTheDocument();
+
+    // 3. Academic History tab
+    await user.click(screen.getByRole("tab", { name: /Academic History/i }));
+    expect(await screen.findByText(/Academic History \(Read-Only Archive\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Class 7 → Class 8/i)).toBeInTheDocument();
+  });
+
+  it("supports Step 3: Teacher Exam Mode & Scheduled Time-Lock publish, Release Answer Key, and Student locked/exam views", async () => {
+    const user = userEvent.setup();
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: "teacher-token" } },
+    });
+
+    const publishedPapers: Array<Record<string, unknown>> = [
+      {
+        id: "paper-existing",
+        batch_id: "batch-1",
+        title: "Optics Exam",
+        class_level: "Class 12",
+        subject: "Physics",
+        topic: "Ray Optics",
+        question_type: "mcq",
+        difficulty: "medium",
+        total_marks: 4,
+        generator_source: "smart_template",
+        paper_mode: "exam",
+        answer_key_released: false,
+        scheduled_start_at: "2026-12-01T08:45:00.000Z",
+        scheduled_end_at: null,
+        created_at: "2026-12-01T07:00:00.000Z",
+        questions: [
+          {
+            id: "q1",
+            question_type: "mcq",
+            prompt: "Speed of light in vacuum?",
+            marks: 4,
+            options: ["3e8 m/s", "3e6 m/s"],
+            correct_option_index: 0,
+            answer_key: "(A) 3e8 m/s",
+            explanation: "c = 3 x 10^8 m/s",
+          },
+        ],
+      },
+    ];
+
+    let capturedPublishBody: { paper_mode?: string; scheduled_start_at?: string | null } = {};
+    let publishCalled = false;
+    let capturedReleaseBody: { released?: boolean } | null = null;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/v1/me")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              user: { id: "teacher-1", email: null, phone: "+919876543210", name: "Meera Nair" },
+              memberships: [
+                {
+                  institute_id: "inst-1",
+                  institute_name: "Apex Coaching",
+                  institute_slug: "apex-coaching",
+                  role: "faculty",
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/subscription/status")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              institute_id: "inst-1",
+              plan_code: "pro",
+              status: "active",
+              is_blocked: false,
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              batches: [
+                {
+                  id: "batch-1",
+                  institute_id: "inst-1",
+                  name: "Class 12 Physics",
+                  subject: "Physics",
+                  schedule_text: "4:00 PM",
+                  teacher_user_id: "teacher-1",
+                  teacher_name: "Meera Nair",
+                  student_count: 1,
+                },
+              ],
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches/batch-1/students")) {
+        return { ok: true, text: async () => JSON.stringify({ students: [] }) };
+      }
+      if (url.includes("/v1/batches/batch-1/attendance")) {
+        return { ok: true, text: async () => JSON.stringify({ entries: [] }) };
+      }
+      if (url.endsWith("/v1/batches/batch-1/tests")) {
+        return { ok: true, text: async () => JSON.stringify({ tests: [] }) };
+      }
+      if (url.endsWith("/v1/batches/batch-1/materials")) {
+        return { ok: true, text: async () => JSON.stringify({ materials: [] }) };
+      }
+      if (url.endsWith("/v1/notices")) {
+        return { ok: true, text: async () => JSON.stringify({ notices: [] }) };
+      }
+      if (url.endsWith("/v1/batches/batch-1/ai-papers") && method === "GET") {
+        return { ok: true, text: async () => JSON.stringify({ papers: publishedPapers }) };
+      }
+      if (url.endsWith("/v1/ai-papers/generate") && method === "POST") {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              paper: {
+                title: "Gauss Law Exam",
+                class_level: "Class 12",
+                subject: "Physics",
+                topic: "Gauss Law",
+                question_type: "mcq",
+                difficulty: "medium",
+                total_marks: 4,
+                generator_source: "smart_template",
+                questions: [
+                  {
+                    id: "q-gen-1",
+                    question_type: "mcq",
+                    prompt: "SI unit of electric flux?",
+                    marks: 4,
+                    options: ["N m^2/C", "N/C"],
+                    correct_option_index: 0,
+                    answer_key: "(A) N m^2/C",
+                    explanation: "Flux = E * A",
+                  },
+                ],
+              },
+            }),
+        };
+      }
+      if (url.endsWith("/v1/batches/batch-1/ai-papers") && method === "POST") {
+        capturedPublishBody = JSON.parse(String(init?.body ?? "{}"));
+        publishCalled = true;
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              paper: {
+                id: "paper-new",
+                batch_id: "batch-1",
+                ...capturedPublishBody,
+                answer_key_released: false,
+                total_marks: 4,
+                created_at: "2026-12-01T08:00:00.000Z",
+              },
+            }),
+        };
+      }
+      if (url.endsWith("/v1/ai-papers/paper-existing/answer-key") && method === "PATCH") {
+        capturedReleaseBody = JSON.parse(String(init?.body ?? "{}"));
+        publishedPapers[0].answer_key_released = Boolean(capturedReleaseBody?.released);
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ paper: publishedPapers[0] }),
+        };
+      }
+      return { ok: true, text: async () => JSON.stringify({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(<App />);
+    expect((await screen.findAllByText("Class 12 Physics")).length).toBeGreaterThan(0);
+
+    // Open AI Paper tab
+    await user.click(screen.getByRole("tab", { name: /AI Paper/i }));
+    expect(await screen.findByText("Optics Exam")).toBeInTheDocument();
+    expect(screen.getByText(/Exam Mode • Key Hidden/i)).toBeInTheDocument();
+
+    // Release Answer Key on existing exam-mode paper
+    await user.click(screen.getByRole("button", { name: /^Release Answer Key$/i }));
+    await waitFor(() => expect(capturedReleaseBody).toEqual({ released: true }));
+    expect(await screen.findByText(/Exam Mode • Key Released/i)).toBeInTheDocument();
+
+    // Generate a draft paper and publish in Exam Mode + Scheduled Start Date & Time
+    await user.type(screen.getByLabelText("Topic / Chapter"), "Gauss Law");
+    await user.click(screen.getByRole("button", { name: /Generate Question Paper/i }));
+    expect(await screen.findByDisplayValue("Gauss Law Exam")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Exam Mode \(Answer Key Hidden\)/i }));
+    await user.click(screen.getByRole("button", { name: /Scheduled Start Date & Time/i }));
+    const startInput = screen.getByLabelText(/Start Date & Time \*/i);
+    await user.type(startInput, "2026-12-01T14:15");
+
+    await user.click(screen.getByRole("button", { name: /Publish to Students/i }));
+    await waitFor(() => expect(publishCalled).toBe(true));
+    expect(capturedPublishBody.paper_mode).toBe("exam");
+    expect(typeof capturedPublishBody.scheduled_start_at).toBe("string");
+    unmount();
+
+    // Now render Student Portal via direct student PIN login
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    window.history.replaceState({}, "", "/?role=student&phone=9876543211&pin=1234");
+
+    const studentFetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/student-login")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              access_token: "student-token",
+              token_type: "bearer",
+              student: {
+                id: "student-1",
+                institute_id: "inst-1",
+                full_name: "Aarav Sharma",
+                phone_e164: "+919876543211",
+              },
+            }),
+        };
+      }
+      if (url.endsWith("/v1/student/overview")) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              student_id: "student-1",
+              institute_id: "inst-1",
+              institute_name: "Apex Coaching",
+              student_name: "Aarav Sharma",
+              phone_e164: "+919876543211",
+              roll_number: "101",
+              course: "Class 12",
+              parent_name: "Raj Sharma",
+              parent_phone_e164: "+919876543212",
+              login_pin: "1234",
+              attendance_summary: {
+                total_classes: 10,
+                present_count: 9,
+                late_count: 0,
+                absent_count: 1,
+                percentage: 90,
+              },
+              batches: [],
+              marks: [],
+              materials: [],
+              fees: [],
+              notices: [],
+              academic_history: [],
+              practice_papers: [
+                {
+                  id: "paper-locked",
+                  batch_id: "batch-1",
+                  batch_name: "Class 12 Physics",
+                  title: "Scheduled Mock Test",
+                  class_level: "Class 12",
+                  subject: "Physics",
+                  topic: "Magnetism",
+                  question_type: "mcq",
+                  difficulty: "medium",
+                  total_marks: 10,
+                  questions: [],
+                  question_count: 5,
+                  generator_source: "smart_template",
+                  paper_mode: "exam",
+                  answer_key_released: false,
+                  answer_key_visible: false,
+                  scheduled_start_at: "2026-12-01T14:15:00.000Z",
+                  scheduled_end_at: null,
+                  is_locked: true,
+                  lock_reason: "not_started",
+                  server_now: "2026-12-01T12:00:00.000Z",
+                  created_at: "2026-12-01T08:00:00.000Z",
+                },
+                {
+                  id: "paper-exam-live",
+                  batch_id: "batch-1",
+                  batch_name: "Class 12 Physics",
+                  title: "Live Exam Paper",
+                  class_level: "Class 12",
+                  subject: "Physics",
+                  topic: "Optics",
+                  question_type: "mcq",
+                  difficulty: "medium",
+                  total_marks: 4,
+                  questions: [
+                    {
+                      id: "q1",
+                      question_type: "mcq",
+                      prompt: "Speed of light in vacuum?",
+                      marks: 4,
+                      options: ["3e8 m/s", "3e6 m/s"],
+                      correct_option_index: null,
+                      answer_key: "",
+                      explanation: "",
+                    },
+                  ],
+                  question_count: 1,
+                  generator_source: "smart_template",
+                  paper_mode: "exam",
+                  answer_key_released: false,
+                  answer_key_visible: false,
+                  scheduled_start_at: null,
+                  scheduled_end_at: null,
+                  is_locked: false,
+                  lock_reason: null,
+                  server_now: "2026-12-01T12:00:00.000Z",
+                  created_at: "2026-12-01T08:00:00.000Z",
+                },
+              ],
+            }),
+        };
+      }
+      return { ok: true, text: async () => JSON.stringify({}) };
+    });
+    vi.stubGlobal("fetch", studentFetchMock);
+
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: /Notes & AI/i }));
+    expect(await screen.findByText(/Scheduled Test — Unlocks on/i)).toBeInTheDocument();
+    expect(screen.getByText("Live Exam Paper")).toBeInTheDocument();
+
+    // Open Live Exam Paper and verify answer key controls are hidden
+    await user.click(screen.getByRole("button", { name: /Solve \/ Read Paper/i }));
+    expect(
+      await screen.findByText(/Exam Mode: Answer key is hidden until your teacher releases it\./i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show Answer Key/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Check My MCQ Score/i })).not.toBeInTheDocument();
+    window.history.replaceState({}, "", "/");
+  });
 });

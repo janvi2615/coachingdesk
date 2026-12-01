@@ -1,5 +1,6 @@
 """Student directory and admission endpoints."""
 
+import inspect
 from typing import Annotated
 from uuid import UUID
 
@@ -30,6 +31,7 @@ class StudentItem(BaseModel):
     parent_phone_e164: str
     roll_number: str
     course: str = ""
+    monthly_fee: float | None = None
     login_pin: str = ""
     batch_ids: list[UUID]
     attendance_percentage: int | None = None
@@ -48,6 +50,7 @@ class CreateStudentRequest(BaseModel):
     parent_phone: str = Field(default="", max_length=24)
     roll_number: str = Field(default="", max_length=40)
     course: str = Field(default="", max_length=120)
+    monthly_fee: float | None = Field(default=None, ge=0, le=500000)
     batch_id: UUID | None = None
 
     @field_validator("full_name")
@@ -55,7 +58,7 @@ class CreateStudentRequest(BaseModel):
     def clean_name(cls, value: str) -> str:
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Student ka naam kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Student name must be at least 2 characters long")
         return cleaned
 
 
@@ -66,6 +69,8 @@ class UpdateStudentRequest(BaseModel):
     parent_phone: str | None = Field(default=None, max_length=24)
     roll_number: str | None = Field(default=None, max_length=40)
     course: str | None = Field(default=None, max_length=120)
+    monthly_fee: float | None = Field(default=None, ge=0, le=500000)
+    clear_monthly_fee: bool = False
     batch_ids: list[UUID] | None = None
 
     @field_validator("full_name")
@@ -75,7 +80,7 @@ class UpdateStudentRequest(BaseModel):
             return None
         cleaned = " ".join(value.split())
         if len(cleaned) < 2:
-            raise ValueError("Student ka naam kam se kam 2 letters ka hona chahiye")
+            raise ValueError("Student name must be at least 2 characters long")
         return cleaned
 
 
@@ -93,6 +98,7 @@ def _to_student_item(record) -> StudentItem:  # noqa: ANN001
         parent_phone_e164=record.parent_phone_e164,
         roll_number=record.roll_number,
         course=getattr(record, "course", ""),
+        monthly_fee=getattr(record, "monthly_fee", None),
         login_pin=record.login_pin,
         batch_ids=record.batch_ids,
         attendance_percentage=getattr(record, "attendance_percentage", None),
@@ -109,8 +115,12 @@ async def get_students(
     ],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> StudentListResponse:
-    """List all active students in the institute."""
-    records = await list_students(session, ctx.institute_id)
+    """List active students (filtered to teacher's assigned batches when in teacher mode)."""
+    teacher_uid = ctx.teacher_filter_user_id
+    if teacher_uid is not None:
+        records = await list_students(session, ctx.institute_id, teacher_user_id=teacher_uid)
+    else:
+        records = await list_students(session, ctx.institute_id)
     return StudentListResponse(students=[_to_student_item(r) for r in records])
 
 
@@ -125,6 +135,9 @@ async def add_student(
 ) -> CreateStudentResponse:
     """Register a student and optionally enroll them into a batch."""
     try:
+        create_kwargs: dict[str, object] = {}
+        if "monthly_fee" in inspect.signature(create_student).parameters:
+            create_kwargs["monthly_fee"] = payload.monthly_fee
         record = await create_student(
             session,
             institute_id=ctx.institute_id,
@@ -135,6 +148,7 @@ async def add_student(
             roll_number=payload.roll_number,
             course=payload.course,
             batch_id=payload.batch_id,
+            **create_kwargs,  # type: ignore[arg-type]
         )
     except InvalidPhoneError as exc:
         raise HTTPException(
@@ -160,6 +174,15 @@ async def edit_student(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CreateStudentResponse:
     """Update student profile details and batch enrollments."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
+    update_params = inspect.signature(update_student).parameters
+    if "monthly_fee" in update_params and payload.monthly_fee is not None:
+        kwargs["monthly_fee"] = payload.monthly_fee
+    if "clear_monthly_fee" in update_params and payload.clear_monthly_fee:
+        kwargs["clear_monthly_fee"] = True
     try:
         record = await update_student(
             session,
@@ -176,6 +199,7 @@ async def edit_student(
                 if "batch_ids" in payload.model_fields_set
                 else None
             ),
+            **kwargs,  # type: ignore[arg-type]
         )
     except InvalidPhoneError as exc:
         raise HTTPException(

@@ -113,6 +113,7 @@ class Student(Base):
     parent_phone_e164: Mapped[str] = mapped_column(String(24), nullable=False, default="")
     roll_number: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     course: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    monthly_fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     login_pin: Mapped[str] = mapped_column(String(4), nullable=False, default="")
     user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -290,6 +291,8 @@ class StudentFee(Base):
         nullable=True,
     )
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_previous_session_due: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    session_label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -322,6 +325,16 @@ class AiPracticePaper(Base):
         nullable=False,
         default="smart_template",
     )
+    paper_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="practice")
+    answer_key_released: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scheduled_start_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    scheduled_end_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -349,3 +362,69 @@ class Notice(Base):
     created_by_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AcademicSessionArchive(Base):
+    __tablename__ = "academic_session_archives"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    batch_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    session_label: Mapped[str] = mapped_column(String(120), nullable=False)
+    old_batch_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    new_batch_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    archived_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class InstituteSubscription(Base):
+    __tablename__ = "institute_subscriptions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    plan_code: Mapped[str] = mapped_column(String(40), nullable=False, default="trial_60d")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="trialing")
+    trial_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    trial_ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    current_period_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    manual_lock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    razorpay_customer_id: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    razorpay_subscription_id: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    last_payment_id: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SubscriptionPayment(Base):
+    __tablename__ = "subscription_payments"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(24), nullable=False, default="razorpay")
+    order_id: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    payment_id: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    amount_inr: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="INR")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="paid")
+    plan_code: Mapped[str] = mapped_column(String(40), nullable=False, default="pro_monthly")
+    paid_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

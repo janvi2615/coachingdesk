@@ -3,19 +3,24 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+from coachingdesk.api.deps import get_db_session
 from coachingdesk.core.config import Settings
 from coachingdesk.core.security import create_student_access_token, verify_supabase_jwt
 from coachingdesk.db.operations_repo import (
+    NotFoundError,
     StudentRecord,
+    _ensure_batch_exists,
     authenticate_staff_by_pin,
     authenticate_student_by_pin,
     extract_last10_digits,
+    list_batches,
 )
 from coachingdesk.db.session import ensure_runtime_schema_updates
 from coachingdesk.main import create_app
@@ -38,7 +43,12 @@ class _StubSession:
             for key in ("user_id", "institute_id", "student_id", "user_phone"):
                 if key in params:
                     self.rls_calls.append((f"app.{key}", str(params[key])))
-        return None
+        return SimpleNamespace(
+            all=lambda: [],
+            one_or_none=lambda: None,
+            scalar_one_or_none=lambda: None,
+            scalars=lambda: SimpleNamespace(all=lambda: []),
+        )
 
 
 def test_007_strict_rls_migration_covers_all_tables_and_course_column() -> None:
@@ -442,3 +452,178 @@ def test_postgres_rpc_pin_verification_for_student_and_staff() -> None:
     assert staff.user_id == staff_uid
     assert staff.full_name == "Rohan Verma"
     assert staff.email == "rohan@apex.in"
+
+
+def test_teacher_mode_and_faculty_role_pass_strict_teacher_user_id_filter(monkeypatch) -> None:
+    inst_id = uuid4()
+    faculty_uid = uuid4()
+    owner_uid = uuid4()
+    batch_id = uuid4()
+
+    def _issue(uid: UUID) -> str:
+        return jwt.encode(
+            {
+                "sub": str(uid),
+                "aud": "authenticated",
+                "iss": "https://example.supabase.co/auth/v1",
+                "email": "staff@apex.in",
+                "role": "authenticated",
+                "exp": int((datetime.now(UTC) + timedelta(minutes=15)).timestamp()),
+            },
+            TEST_SECRET,
+            algorithm="HS256",
+        )
+
+    role_by_user = {faculty_uid: "faculty", owner_uid: "owner"}
+
+    async def _fake_membership(session, *, user_id, institute_id):  # noqa: ANN001, ANN202
+        if institute_id != inst_id or user_id not in role_by_user:
+            return None
+        return SimpleNamespace(
+            institute_id=inst_id,
+            institute_name="Apex Coaching",
+            institute_slug="apex-coaching",
+            role=role_by_user[user_id],
+        )
+
+    class _NoopDbSession:
+        async def execute(self, stmt, params=None):  # noqa: ANN001, ANN201
+            _ = stmt, params
+            return SimpleNamespace(all=lambda: [], scalar_one_or_none=lambda: None)
+
+    monkeypatch.setattr("coachingdesk.api.deps.get_active_membership", _fake_membership)
+
+    captured_calls: list[tuple[str, UUID | None]] = []
+
+    async def _fake_list_batches(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("batches", teacher_user_id))
+        return []
+
+    async def _fake_list_students(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("students", teacher_user_id))
+        return []
+
+    async def _fake_get_attendance(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("attendance", teacher_user_id))
+        return []
+
+    async def _fake_list_tests(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("tests", teacher_user_id))
+        return []
+
+    async def _fake_list_materials(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("materials", teacher_user_id))
+        return []
+
+    async def _fake_list_ai_papers(*args, teacher_user_id=None, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        _ = args, kwargs
+        captured_calls.append(("ai_papers", teacher_user_id))
+        return []
+
+    monkeypatch.setattr("coachingdesk.api.routes.batches.list_batches", _fake_list_batches)
+    monkeypatch.setattr("coachingdesk.api.routes.students.list_students", _fake_list_students)
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.attendance.get_batch_attendance", _fake_get_attendance
+    )
+    monkeypatch.setattr("coachingdesk.api.routes.academics.list_batch_tests", _fake_list_tests)
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.academics.list_batch_materials", _fake_list_materials
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.ai_papers.list_batch_ai_papers", _fake_list_ai_papers
+    )
+
+    app = create_app(
+        Settings(
+            _env_file=None,
+            supabase_url="https://example.supabase.co",
+            supabase_jwt_secret=TEST_SECRET,
+        )
+    )
+
+    async def _override_db():  # noqa: ANN202
+        yield _NoopDbSession()
+
+    app.dependency_overrides[get_db_session] = _override_db
+    client = TestClient(app)
+
+    # 1) Faculty user ALWAYS triggers teacher_user_id == faculty_uid (no X-Teacher-Mode needed)
+    faculty_headers = {
+        "Authorization": f"Bearer {_issue(faculty_uid)}",
+        "X-Institute-Id": str(inst_id),
+    }
+    for path in (
+        "/v1/batches",
+        "/v1/students",
+        f"/v1/batches/{batch_id}/attendance",
+        f"/v1/batches/{batch_id}/tests",
+        f"/v1/batches/{batch_id}/materials",
+        f"/v1/batches/{batch_id}/ai-papers",
+    ):
+        resp = client.get(path, headers=faculty_headers)
+        assert resp.status_code == 200
+    assert captured_calls == [
+        ("batches", faculty_uid),
+        ("students", faculty_uid),
+        ("attendance", faculty_uid),
+        ("tests", faculty_uid),
+        ("materials", faculty_uid),
+        ("ai_papers", faculty_uid),
+    ]
+
+    # 2) Owner WITHOUT X-Teacher-Mode gets unfiltered owner access (teacher_user_id=None)
+    captured_calls.clear()
+    owner_headers = {
+        "Authorization": f"Bearer {_issue(owner_uid)}",
+        "X-Institute-Id": str(inst_id),
+    }
+    assert client.get("/v1/batches", headers=owner_headers).status_code == 200
+    assert captured_calls == [("batches", None)]
+
+    # 3) Owner WITH X-Teacher-Mode: true is strictly scoped to teacher_user_id == owner_uid
+    captured_calls.clear()
+    owner_teacher_headers = {**owner_headers, "X-Teacher-Mode": "true"}
+    assert client.get("/v1/batches", headers=owner_teacher_headers).status_code == 200
+    assert client.get("/v1/students", headers=owner_teacher_headers).status_code == 200
+    assert (
+        client.get(f"/v1/batches/{batch_id}/ai-papers", headers=owner_teacher_headers).status_code
+        == 200
+    )
+    assert captured_calls == [
+        ("batches", owner_uid),
+        ("students", owner_uid),
+        ("ai_papers", owner_uid),
+    ]
+
+
+def test_list_batches_and_ensure_batch_exists_enforce_teacher_user_id_clause() -> None:
+    inst_id = uuid4()
+    teacher_uid = uuid4()
+    batch_id = uuid4()
+    seen_sql: list[str] = []
+
+    class _CaptureSqlSession:
+        async def execute(self, stmt, params=None):  # noqa: ANN001, ANN201
+            _ = params
+            seen_sql.append(str(stmt))
+            return SimpleNamespace(all=lambda: [], scalar_one_or_none=lambda: None)
+
+    session = _CaptureSqlSession()
+    result = asyncio.run(
+        list_batches(session, inst_id, teacher_user_id=teacher_uid)  # type: ignore[arg-type]
+    )
+    assert result == []
+    assert "batches.teacher_user_id =" in seen_sql[-1]
+
+    with pytest.raises(NotFoundError, match="Batch not found"):
+        asyncio.run(
+            _ensure_batch_exists(
+                session, inst_id, batch_id, teacher_user_id=teacher_uid  # type: ignore[arg-type]
+            )
+        )
+    assert "batches.teacher_user_id =" in seen_sql[-1]

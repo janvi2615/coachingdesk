@@ -1,6 +1,6 @@
 """Student & parent portal endpoints."""
 
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,6 +13,7 @@ from coachingdesk.core.security import AuthenticatedUser
 from coachingdesk.db.operations_repo import ConflictError, NotFoundError, get_student_overview
 from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
 from coachingdesk.db.stage4_repo import submit_fee_payment_proof
+from coachingdesk.db.subscriptions_repo import is_student_portal_blocked
 
 router = APIRouter(prefix="/v1/student", tags=["student"])
 
@@ -79,6 +80,8 @@ class StudentPortalFeeItem(BaseModel):
     proof_submitted_at: str | None = None
     batch_names: list[str] = Field(default_factory=list)
     notes: str = ""
+    is_previous_session_due: bool = False
+    session_label: str = ""
 
 
 class SubmitPaymentProofRequest(BaseModel):
@@ -102,7 +105,16 @@ class StudentPracticePaperItem(BaseModel):
     difficulty: str
     total_marks: int
     questions: list[PracticeQuestionItem]
+    question_count: int = 0
     generator_source: str
+    paper_mode: str = "practice"
+    answer_key_released: bool = False
+    answer_key_visible: bool = True
+    scheduled_start_at: str | None = None
+    scheduled_end_at: str | None = None
+    is_locked: bool = False
+    lock_reason: str | None = None
+    server_now: str | None = None
     created_at: str
 
 
@@ -135,6 +147,8 @@ class StudentOverviewResponse(BaseModel):
     fees: list[StudentPortalFeeItem] = []
     practice_papers: list[StudentPracticePaperItem] = []
     notices: list[StudentNoticeItem] = []
+    academic_history: list[dict[str, Any]] = []
+    portal_unavailable: bool = False
 
 
 @router.get("/overview", response_model=StudentOverviewResponse)
@@ -143,6 +157,26 @@ async def read_student_overview(
     session: Annotated[AsyncSession, Depends(get_user_db_session)],
 ) -> StudentOverviewResponse:
     """Return attendance %, test marks, batches, and notes for the signed-in student."""
+    blocked = await is_student_portal_blocked(
+        session,
+        user_id=current_user.user_id,
+        user_phone=current_user.phone,
+    )
+    if blocked:
+        return StudentOverviewResponse(
+            attendance_summary=StudentAttendanceSummary(
+                total_classes=0,
+                present_count=0,
+                late_count=0,
+                absent_count=0,
+                percentage=0,
+            ),
+            batches=[],
+            marks=[],
+            materials=[],
+            portal_unavailable=True,
+        )
+
     kwargs: dict[str, object] = {
         "user_id": current_user.user_id,
         "phone_e164": current_user.phone,

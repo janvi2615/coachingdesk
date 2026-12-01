@@ -17,6 +17,9 @@ from coachingdesk.api.routes.staff import public_invites_router
 from coachingdesk.api.routes.staff import router as staff_router
 from coachingdesk.api.routes.student_portal import router as student_portal_router
 from coachingdesk.api.routes.students import router as students_router
+from coachingdesk.api.routes.subscriptions import router as subscriptions_router
+from coachingdesk.api.routes.subscriptions import webhook_router as webhooks_router
+from coachingdesk.api.routes.super_admin import router as super_admin_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
@@ -34,3 +37,6 @@ api_router.include_router(fees_router)
 api_router.include_router(public_fees_router)
 api_router.include_router(ai_papers_router)
 api_router.include_router(student_portal_router)
+api_router.include_router(subscriptions_router)
+api_router.include_router(webhooks_router)
+api_router.include_router(super_admin_router)

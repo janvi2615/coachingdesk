@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
-import { BellRing, Megaphone, Plus, Trash2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { BellRing, Loader2, Megaphone, Plus, Trash2 } from "lucide-react";
 
+import { ConfirmationToast } from "./ConfirmationToast";
 import { createNotice, deleteNotice, type OperationsSession } from "../lib/operationsClient";
 import type { BatchItem, NoticeItem, NoticePriority } from "../types/api";
 
@@ -56,6 +57,12 @@ export function NoticeBoardPanel({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!successMsg) return;
+    const timer = window.setTimeout(() => setSuccessMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [successMsg]);
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (title.trim().length < 2 || message.trim().length < 2) {
@@ -86,9 +93,11 @@ export function NoticeBoardPanel({
 
   async function handleDelete(noticeId: string) {
     setDeletingId(noticeId);
+    setSuccessMsg(null);
     try {
       await deleteNotice(session, noticeId);
       onNoticeDeleted(noticeId);
+      setSuccessMsg("Notice removed successfully.");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to delete notice. Please try again.");
     } finally {
@@ -98,6 +107,7 @@ export function NoticeBoardPanel({
 
   return (
     <section className="space-y-4">
+      <ConfirmationToast message={successMsg} onClose={() => setSuccessMsg(null)} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700 shadow-2xs">
@@ -194,10 +204,14 @@ export function NoticeBoardPanel({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60 sm:w-auto"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
-              <BellRing className="h-3.5 w-3.5" />
-              {saving ? "Publishing..." : "Publish Notice"}
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <BellRing className="h-3.5 w-3.5" />
+              )}
+              <span>{saving ? "Publishing..." : "Publish Notice"}</span>
             </button>
           </div>
         </form>
@@ -238,9 +252,13 @@ export function NoticeBoardPanel({
                     disabled={deletingId === notice.id}
                     onClick={() => void handleDelete(notice.id)}
                     aria-label={`Delete notice ${notice.title}`}
-                    className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                    className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    {deletingId === notice.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-rose-600" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
                   </button>
                 </div>
 

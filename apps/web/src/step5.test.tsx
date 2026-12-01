@@ -1,0 +1,207 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { InstallAppButton } from "./components/InstallAppButton";
+import { OwnerPaywallScreen } from "./components/OwnerPaywallScreen";
+import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
+import { computeBatchRankForStudent } from "./lib/printProgressCard";
+import { enqueueOfflineAction, flushOfflineQueue, readOfflineQueue } from "./lib/offlineSync";
+import { SuperAdminDashboard } from "./pages/SuperAdminDashboard";
+import type { SubscriptionStatusResponse, TestItem } from "./types/api";
+
+describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA", () => {
+  it("computes batch rank and overall percentage accurately", () => {
+    const tests: TestItem[] = [
+      {
+        id: "t1",
+        batch_id: "b1",
+        title: "Physics Unit Test 1",
+        subject: "Physics",
+        test_date: "2026-11-10",
+        max_marks: 100,
+        marks: [
+          { student_id: "s1", student_name: "Aarav", roll_number: "01", marks_obtained: 82, remarks: "Good" },
+          { student_id: "s2", student_name: "Diya", roll_number: "02", marks_obtained: 95, remarks: "Topper" },
+          { student_id: "s3", student_name: "Kabir", roll_number: "03", marks_obtained: 70, remarks: "" },
+        ],
+      },
+      {
+        id: "t2",
+        batch_id: "b1",
+        title: "Physics Unit Test 2",
+        subject: "Physics",
+        test_date: "2026-11-24",
+        max_marks: 50,
+        marks: [
+          { student_id: "s1", student_name: "Aarav", roll_number: "01", marks_obtained: 43, remarks: "" },
+          { student_id: "s2", student_name: "Diya", roll_number: "02", marks_obtained: 45, remarks: "" },
+          { student_id: "s3", student_name: "Kabir", roll_number: "03", marks_obtained: 30, remarks: "" },
+        ],
+      },
+    ];
+
+    const res = computeBatchRankForStudent({ studentId: "s1", tests });
+    expect(res.batchRank).toBe(2);
+    expect(res.totalStudentsInBatch).toBe(3);
+    expect(res.overallMarksPercentage).toBe(83);
+    expect(res.studentTests).toHaveLength(2);
+  });
+
+  it("renders Owner Paywall with Razorpay/UPI checkout when trial ended", async () => {
+    const expiredSub: SubscriptionStatusResponse = {
+      institute_id: "inst-1",
+      plan_code: "trial_60d",
+      status: "expired",
+      trial_started_at: "2026-09-01T00:00:00Z",
+      trial_ends_at: "2026-10-31T00:00:00Z",
+      current_period_ends_at: null,
+      manual_lock: false,
+      days_remaining: 0,
+      is_blocked: true,
+      monthly_price_inr: 499,
+      yearly_price_inr: 4999,
+      platform_upi_id: "coachingdesk@upi",
+      razorpay_key_id: "",
+      payments: [],
+    };
+
+    render(
+      <OwnerPaywallScreen
+        instituteId="inst-1"
+        instituteName="Apex Science Academy"
+        accessToken="tok"
+        subscription={expiredSub}
+        onUnlocked={vi.fn()}
+        onRefreshStatus={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("Your 2-Month Free Trial Has Ended — Subscribe to Continue"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pay via Razorpay/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pay via UPI/i })).toBeInTheDocument();
+  });
+
+  it("renders neutral maintenance screen for Teachers and Students without billing text", () => {
+    render(<PortalMaintenanceScreen onSignOut={vi.fn()} />);
+
+    expect(screen.getByText("Portal Temporarily Unavailable")).toBeInTheDocument();
+    expect(
+      screen.getByText("Scheduled maintenance is in progress. Please check back later."),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/trial|razorpay|subscribe|unpaid|billing/i);
+  });
+
+  it("renders Super-Admin Dashboard with institutes, payment logs, and 1-click controls", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        summary: {
+          total_institutes: 1,
+          trialing_count: 1,
+          active_paid_count: 0,
+          expired_or_locked_count: 0,
+          total_revenue_inr: 499,
+        },
+        institutes: [
+          {
+            institute_id: "inst-1",
+            institute_name: "Apex Academy",
+            institute_slug: "apex-academy",
+            owner_email: "owner@apex.in",
+            owner_name: "Rajesh Sharma",
+            student_count: 42,
+            batch_count: 3,
+            plan_code: "trial_60d",
+            status: "trialing",
+            trial_started_at: "2026-11-01T00:00:00Z",
+            trial_ends_at: "2026-12-31T00:00:00Z",
+            current_period_ends_at: null,
+            manual_lock: false,
+            days_remaining: 30,
+            is_blocked: false,
+            created_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+        payment_logs: [
+          {
+            id: "pay-1",
+            institute_id: "inst-1",
+            institute_name: "Apex Academy",
+            provider: "razorpay",
+            order_id: "order_123",
+            payment_id: "pay_123",
+            amount_inr: 499,
+            currency: "INR",
+            status: "paid",
+            plan_code: "pro_monthly",
+            created_at: "2026-11-15T00:00:00Z",
+          },
+        ],
+      }),
+    } as Response);
+
+    render(
+      <SuperAdminDashboard
+        userEmail="founder@coachingdesk.in"
+        accessToken="tok"
+        onExitSuperAdmin={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Apex Academy").length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByRole("button", { name: /Extend \+30d/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Lock/i })).toBeInTheDocument();
+    expect(screen.getByText("pay_123")).toBeInTheDocument();
+
+    fetchMock.mockRestore();
+  });
+
+  it("queues attendance offline and flushes when back online", async () => {
+    window.localStorage.clear();
+    enqueueOfflineAction({
+      kind: "attendance",
+      instituteId: "inst-1",
+      batchId: "batch-1",
+      payload: {
+        attendance_date: "2026-12-01",
+        entries: [{ student_id: "stu-1", status: "present" }],
+      },
+    });
+    expect(readOfflineQueue()).toHaveLength(1);
+
+    const payload = { batch_id: "batch-1", attendance_date: "2026-12-01", entries: [] };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () => JSON.stringify(payload),
+      json: async () => payload,
+    } as Response);
+
+    const result = await flushOfflineQueue({
+      accessToken: "tok",
+      instituteId: "inst-1",
+      teacherMode: true,
+    });
+    expect(result).toEqual({ synced: 1, remaining: 0 });
+    expect(readOfflineQueue()).toHaveLength(0);
+    fetchMock.mockRestore();
+  });
+
+  it("renders Install CoachingDesk App button and opens install instructions", async () => {
+    const user = userEvent.setup();
+    render(<InstallAppButton />);
+    const btn = screen.getByRole("button", { name: /Install CoachingDesk App/i });
+    expect(btn).toBeInTheDocument();
+    await user.click(btn);
+    expect(screen.getByRole("dialog", { name: /Install CoachingDesk App/i })).toBeInTheDocument();
+  });
+});
