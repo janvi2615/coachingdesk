@@ -25,8 +25,8 @@ from coachingdesk.db.operations_repo import (
 from coachingdesk.db.session import ensure_runtime_schema_updates
 from coachingdesk.main import create_app
 from coachingdesk.services.ai_papers import (
+    AiPaperGenerationError,
     _normalize_gemini_questions,
-    build_smart_template_paper,
     generate_practice_paper,
 )
 
@@ -198,24 +198,22 @@ def test_ai_paper_validator_rejects_placeholders_and_duplicates() -> None:
         )
 
 
-def test_ai_smart_fallback_produces_coherent_unique_options() -> None:
-    for subject in ("Physics", "Mathematics", "Chemistry", "History"):
-        paper = build_smart_template_paper(
-            class_level="Class 12",
-            subject=subject,
-            topic="Core Revision",
-            num_questions=6,
-            question_type="mixed",
-            difficulty="medium",
+def test_generate_practice_paper_raises_when_gemini_key_missing(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    settings = Settings(_env_file=None, gemini_api_key=None)
+    with pytest.raises(AiPaperGenerationError, match="Live AI service unavailable"):
+        asyncio.run(
+            generate_practice_paper(
+                settings=settings,
+                class_level="Class 12",
+                subject="Physics",
+                topic="Electrostatics",
+                num_questions=5,
+                question_type="mixed",
+                difficulty="medium",
+            )
         )
-        assert len(paper.questions) == 6
-        for q in paper.questions:
-            assert "option a" not in q.prompt.lower()
-            assert "(set " not in q.prompt.lower()
-            if q.question_type == "mcq":
-                assert len(q.options) == 4
-                assert len({opt.lower() for opt in q.options}) == 4
-                assert q.correct_option_index in (0, 1, 2, 3)
 
 
 def test_generate_practice_paper_retries_gemini_on_invalid_first_attempt(monkeypatch) -> None:

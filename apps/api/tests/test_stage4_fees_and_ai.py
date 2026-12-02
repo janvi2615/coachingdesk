@@ -245,6 +245,33 @@ def test_teacher_can_generate_all_question_types_and_publish(monkeypatch) -> Non
         _fake_create_paper,
     )
 
+    def _fake_gemini(api_key: str, prompt: str) -> dict[str, object]:
+        _ = (api_key, prompt)
+        return {
+            "title": "Class 12 Physics: Electrostatics",
+            "questions": [
+                {
+                    "question_type": "mcq",
+                    "prompt": f"Electrostatics question {i}: What is the SI unit of electric flux?",
+                    "marks": 1,
+                    "options": ["N*m^2/C", "N/C", "C/m^2", "J/C"],
+                    "correct_option_index": 0,
+                    "answer_key": "(A) N*m^2/C",
+                    "explanation": "Electric flux Phi = E*A has units (N/C)*m^2 = N*m^2/C.",
+                }
+                for i in range(1, 6)
+            ],
+        }
+
+    monkeypatch.setattr(
+        "coachingdesk.services.ai_papers._has_real_gemini_key",
+        lambda settings: "test-gemini-key",
+    )
+    monkeypatch.setattr(
+        "coachingdesk.services.ai_papers._call_gemini_sync",
+        _fake_gemini,
+    )
+
     client, teacher_id, inst_id = _make_client(role="faculty", monkeypatch=monkeypatch)
     token = _issue_token(teacher_id, email="teacher@apex.in")
     headers = {"Authorization": f"Bearer {token}", "X-Institute-Id": str(inst_id)}
@@ -265,7 +292,7 @@ def test_teacher_can_generate_all_question_types_and_publish(monkeypatch) -> Non
         assert gen_resp.status_code == 200
         paper = gen_resp.json()["paper"]
         assert len(paper["questions"]) == 5
-        assert paper["generator_source"] == "smart_template"
+        assert paper["generator_source"] == "gemini"
 
     pub_resp = client.post(
         f"/v1/batches/{batch_id}/ai-papers",

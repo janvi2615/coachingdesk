@@ -174,7 +174,7 @@ async def generate_paper(
         Depends(require_roles("owner", "admin", "faculty")),
     ],
 ) -> GeneratePaperResponse:
-    """Generate a practice test paper + answer key using server-side Gemini or smart fallback."""
+    """Generate a practice test paper + answer key using live server-side Gemini AI."""
     _ = ctx
     settings = request.app.state.settings
     try:
