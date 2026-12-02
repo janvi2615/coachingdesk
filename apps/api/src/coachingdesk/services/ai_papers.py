@@ -22,10 +22,33 @@ ItemQuestionType = SingleQuestionType
 DifficultyLevel = Literal["easy", "medium", "exam_level"]
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 GROQ_MODELS = (
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
 )
+_GROQ_EXCLUDED_TOKENS = (
+    "whisper",
+    "tts",
+    "audio",
+    "guard",
+    "safeguard",
+    "embed",
+    "moderation",
+    "orpheus",
+    "playai",
+)
+_GROQ_PREFERENCE_ORDER = (
+    "llama-4",
+    "gpt-oss",
+    "qwen",
+    "kimi",
+    "llama-3.3",
+    "llama-3.1",
+    "deepseek",
+    "gemma",
+)
+_GROQ_MAX_MODELS = 4
 OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
 OPENAI_MODELS = ("gpt-4o-mini",)
 
@@ -281,26 +304,56 @@ def _discover_live_gemini_models_sync(api_key: str) -> list[str]:
     return eligible
 
 
-def _call_openai_compatible_sync(
+def _groq_model_rank(model_id: str) -> tuple[int, str]:
+    lower = model_id.lower()
+    for idx, token in enumerate(_GROQ_PREFERENCE_ORDER):
+        if token in lower:
+            return (idx, lower)
+    return (len(_GROQ_PREFERENCE_ORDER), lower)
+
+
+def _discover_live_groq_models_sync(api_key: str) -> list[str]:
+    """Query Groq /openai/v1/models and return up to 4 active chat models sorted by preference."""
+    req = urllib.request.Request(
+        GROQ_MODELS_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "CoachingDesk/1.0",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
+        raw = resp.read().decode("utf-8")
+    payload = json.loads(raw)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return []
+
+    eligible: list[str] = []
+    seen: set[str] = set()
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        model_id = str(entry.get("id", "")).strip()
+        if not model_id or model_id in seen:
+            continue
+        lower = model_id.lower()
+        if any(token in lower for token in _GROQ_EXCLUDED_TOKENS):
+            continue
+        seen.add(model_id)
+        eligible.append(model_id)
+
+    eligible.sort(key=_groq_model_rank)
+    return eligible[:_GROQ_MAX_MODELS]
+
+
+def _post_openai_compatible_sync(
     api_key: str,
     api_url: str,
-    model_name: str,
-    system_prompt: str,
-    user_prompt: str,
+    payload: dict[str, object],
     provider_label: str,
 ) -> dict[str, object]:
-    """Call an OpenAI-compatible chat completions endpoint (Groq or OpenAI) and parse JSON."""
-    body = json.dumps(
-        {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.4,
-            "response_format": {"type": "json_object"},
-        }
-    ).encode("utf-8")
+    body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         api_url,
         data=body,
@@ -322,6 +375,49 @@ def _call_openai_compatible_sync(
     if not text.strip():
         raise ValueError(f"{provider_label} returned empty message content")
     return _extract_json_block(text)
+
+
+def _call_openai_compatible_sync(
+    api_key: str,
+    api_url: str,
+    model_name: str,
+    system_prompt: str,
+    user_prompt: str,
+    provider_label: str,
+) -> dict[str, object]:
+    """Call an OpenAI-compatible chat completions endpoint (Groq or OpenAI) and parse JSON."""
+    base_payload: dict[str, object] = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.4,
+    }
+    try:
+        return _post_openai_compatible_sync(
+            api_key,
+            api_url,
+            {**base_payload, "response_format": {"type": "json_object"}},
+            provider_label,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        detail = _extract_http_error_detail(exc)
+        if "response_format" not in detail.lower():
+            raise ValueError(detail) from exc
+        logger.info(
+            "%s model %s rejected response_format; retrying without response_format",
+            provider_label,
+            model_name,
+        )
+        return _post_openai_compatible_sync(
+            api_key,
+            api_url,
+            base_payload,
+            provider_label,
+        )
 
 
 def _call_gemini_sync(
@@ -584,11 +680,28 @@ async def generate_practice_paper(
 
     # Priority 1: Groq Cloud (geo-unrestricted)
     if groq_key:
+        try:
+            discovered_groq_models = await asyncio.to_thread(
+                _discover_live_groq_models_sync,
+                groq_key,
+            )
+        except urllib.error.HTTPError as exc:
+            err_detail = f"Groq model discovery {_extract_http_error_detail(exc)}"
+            _record_error(err_detail)
+            logger.warning("%s", err_detail)
+            discovered_groq_models = []
+        except Exception as exc:
+            err_detail = f"Groq model discovery failed: {str(exc) or exc.__class__.__name__}"
+            _record_error(err_detail)
+            logger.warning("%s", err_detail)
+            discovered_groq_models = []
+
+        groq_models = tuple(discovered_groq_models) if discovered_groq_models else GROQ_MODELS
         paper = await _try_openai_compatible(
             provider_label="Groq",
             api_key=groq_key,
             api_url=GROQ_API_URL,
-            models=GROQ_MODELS,
+            models=groq_models,
         )
         if paper is not None:
             return paper
