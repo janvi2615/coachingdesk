@@ -1813,7 +1813,19 @@ export function OwnerDashboard({
               <button
                 type="button"
                 aria-label="Quick Collect Fee"
-                onClick={() => openSingleFeeForm()}
+                onClick={() => {
+                  setActiveTab("fees");
+                  setFeeFormMode("none");
+                  window.setTimeout(() => {
+                    const searchInput = document.getElementById(
+                      "fee-passbook-student-search",
+                    ) as HTMLInputElement | null;
+                    if (searchInput) {
+                      searchInput.scrollIntoView({ behavior: "smooth", block: "center" });
+                      searchInput.focus();
+                    }
+                  }, 80);
+                }}
                 className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 sm:p-4 text-center transition hover:bg-emerald-100/70 hover:border-emerald-300 active:scale-[0.98]"
               >
                 <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200 transition group-hover:scale-105">

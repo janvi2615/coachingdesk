@@ -1195,6 +1195,7 @@ export function FeePassbookPanel({
           <div className="relative">
             <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
             <input
+              id="fee-passbook-student-search"
               type="text"
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
