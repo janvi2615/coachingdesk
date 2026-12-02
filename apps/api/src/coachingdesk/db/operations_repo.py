@@ -1587,13 +1587,14 @@ async def enroll_student_in_batch(
     student_id: UUID,
 ) -> None:
     """Enroll an existing student into an existing batch of the same institute."""
-    await _ensure_batch_exists(session, institute_id, batch_id)
+    batch = await _ensure_batch_exists(session, institute_id, batch_id)
     student_stmt = select(Student).where(
         Student.id == student_id,
         Student.institute_id == institute_id,
         Student.is_active.is_(True),
     )
-    if (await session.execute(student_stmt)).scalar_one_or_none() is None:
+    student = (await session.execute(student_stmt)).scalar_one_or_none()
+    if student is None:
         raise NotFoundError("Student not found")
 
     existing_stmt = select(BatchEnrollment).where(
@@ -1602,6 +1603,9 @@ async def enroll_student_in_batch(
     )
     if (await session.execute(existing_stmt)).scalar_one_or_none() is not None:
         return
+
+    if student.monthly_fee is None and getattr(batch, "monthly_fee", None) is not None:
+        student.monthly_fee = Decimal(str(round(float(batch.monthly_fee), 2)))
 
     session.add(
         BatchEnrollment(

@@ -564,6 +564,7 @@ describe("CoachingDesk Web UI", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("tab", { name: /Fees & UPI/i }));
+    await user.click(await screen.findByRole("button", { name: /Unassigned \/ Other Fees/i }));
 
     expect(await screen.findByText("UTR: 432198765432")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /View Screenshot/i })).toHaveAttribute(
@@ -1026,6 +1027,10 @@ describe("CoachingDesk Web UI", () => {
     expect(
       await screen.findByText("Generated fees for 2 students in Class 12"),
     ).toBeInTheDocument();
+
+    // Open Class 12 Batch Folder Card -> Back to All Batches
+    await user.click(await screen.findByRole("button", { name: /Class 12.*₹1,800\/mo/i }));
+    expect(await screen.findByRole("button", { name: /Back to All Batches/i })).toBeInTheDocument();
 
     // Ledger search & × reset button
     const searchInput = screen.getByPlaceholderText("Search student name, roll no, or fee...");
@@ -1660,7 +1665,8 @@ describe("CoachingDesk Web UI", () => {
     await user.click(screen.getByRole("button", { name: /Generate Current Month Fees Now/i }));
     expect(await screen.findByText(/Generated pending fees for 1 student/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Download Receipt \(PDF\)/i }));
+    await user.click(await screen.findByRole("button", { name: /Class 12 Physics/i }));
+    await user.click(await screen.findByRole("button", { name: /Download Receipt \(PDF\)/i }));
     expect(openSpy).toHaveBeenCalled();
 
     // Switch to Teacher View and test Attendance Absent WhatsApp Alert
@@ -2371,23 +2377,27 @@ describe("CoachingDesk Web UI", () => {
     render(<App />);
     expect(await screen.findByText("Class 8")).toBeInTheDocument();
 
-    // 1. Open Promote / Bulk Update Batch modal
-    await user.click(screen.getByRole("button", { name: /^Promote \/ Bulk Update Batch$/i }));
+    // 1. Open Promote Batch modal
+    await user.click(screen.getByRole("button", { name: /^Promote Batch$/i }));
     expect(await screen.findByRole("dialog", { name: /Promote or Bulk Update Batch/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Confirm 1-Click Promotion/i }));
     expect(await screen.findByText(/Promoted 1 student\(s\) to Class 9!/i)).toBeInTheDocument();
 
-    // 2. Fees & UPI tab: Due Date label, UPI vs Cash split, Expandable Pending, 3 mode buttons, Previous Session Dues
+    // 2. Fees & UPI tab: Due Date label, UPI vs Cash split, Expandable Pending, Batch Folder View, 3 mode buttons, Previous Session Dues
     await user.click(screen.getByRole("tab", { name: /Fees & UPI/i }));
     expect(await screen.findByText(/Monthly Fee Due Date \(e\.g\., 10th of every month\)/i)).toBeInTheDocument();
     expect(screen.getByText(/UPI: ₹2,000/i)).toBeInTheDocument();
     expect(screen.getByText(/Cash: ₹1,000/i)).toBeInTheDocument();
-    expect(screen.getByText(/Previous Session Dues \(2025-26\)/i)).toBeInTheDocument();
 
     // Expand Total Pending card
     await user.click(screen.getByRole("button", { name: /Total Pending/i }));
     expect(await screen.findByText(/Batch-Wise Pending Breakdown/i)).toBeInTheDocument();
     expect(screen.getByText(/Student-Wise Pending Breakdown/i)).toBeInTheDocument();
+
+    // Click Class 8 Batch Folder Card
+    await user.click(await screen.findByRole("button", { name: /Class 8.*₹2,000\/mo/i }));
+    expect(await screen.findByRole("button", { name: /Back to All Batches/i })).toBeInTheDocument();
+    expect(screen.getByText(/Previous Session Dues \(2025-26\)/i)).toBeInTheDocument();
 
     // 3 mode buttons on pending fee row
     const modeGroup = screen.getByRole("group", { name: /Payment mode for Rohan Das/i });

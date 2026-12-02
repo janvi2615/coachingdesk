@@ -294,7 +294,7 @@ export function OwnerDashboard({
   const [savingUpi, setSavingUpi] = useState(false);
   const [upiSavedMsg, setUpiSavedMsg] = useState<string | null>(null);
   const [feeFilter, setFeeFilter] = useState<FeeFilter>("all");
-  const [selectedFeeFolderId, setSelectedFeeFolderId] = useState<string>("all");
+  const [selectedFeeFolderId, setSelectedFeeFolderId] = useState<string | null>(null);
   const [pendingBreakdownOpen, setPendingBreakdownOpen] = useState(false);
   const [feeSearch, setFeeSearch] = useState("");
   const [feeModeByRow, setFeeModeByRow] = useState<Record<string, PaymentMode>>({});
@@ -569,25 +569,102 @@ export function OwnerDashboard({
     };
   }, [fees, studentMap, batchMap]);
 
+  const feeMatchesFolder = useMemo(() => {
+    return (f: StudentFeeItem, folderId: string): boolean => {
+      const stuBatchIds = studentMap.get(f.student_id)?.batch_ids ?? [];
+      const activeBatchIds = stuBatchIds.filter((id) => batchMap.has(id));
+      if (folderId === "unassigned") {
+        return activeBatchIds.length === 0;
+      }
+      if (activeBatchIds.includes(folderId)) {
+        return true;
+      }
+      const targetBatchName = batchMap.get(folderId)?.name;
+      return Boolean(targetBatchName && (f.batch_names ?? []).includes(targetBatchName));
+    };
+  }, [studentMap, batchMap]);
+
+  const feeFolderStats = useMemo(() => {
+    const byBatchId = new Map<
+      string,
+      {
+        totalFees: number;
+        paidStudentsCount: number;
+        pendingStudentsCount: number;
+        totalPendingAmount: number;
+      }
+    >();
+
+    for (const b of batches) {
+      const batchFees = fees.filter((f) => feeMatchesFolder(f, b.id));
+      const paidStudentIds = new Set(
+        batchFees.filter((f) => f.status === "paid").map((f) => f.student_id),
+      );
+      const pendingFees = batchFees.filter((f) => f.status !== "paid");
+      const pendingStudentIds = new Set(pendingFees.map((f) => f.student_id));
+      const totalPendingAmount = Math.round(
+        pendingFees.reduce((sum, f) => sum + f.amount, 0) * 100,
+      ) / 100;
+      byBatchId.set(b.id, {
+        totalFees: batchFees.length,
+        paidStudentsCount: paidStudentIds.size,
+        pendingStudentsCount: pendingStudentIds.size,
+        totalPendingAmount,
+      });
+    }
+
+    const unassignedFees = fees.filter((f) => feeMatchesFolder(f, "unassigned"));
+    const unassignedPaidIds = new Set(
+      unassignedFees.filter((f) => f.status === "paid").map((f) => f.student_id),
+    );
+    const unassignedPending = unassignedFees.filter((f) => f.status !== "paid");
+    const unassignedPendingIds = new Set(unassignedPending.map((f) => f.student_id));
+
+    return {
+      byBatchId,
+      unassigned: {
+        totalFees: unassignedFees.length,
+        paidStudentsCount: unassignedPaidIds.size,
+        pendingStudentsCount: unassignedPendingIds.size,
+        totalPendingAmount:
+          Math.round(unassignedPending.reduce((sum, f) => sum + f.amount, 0) * 100) / 100,
+      },
+    };
+  }, [batches, fees, feeMatchesFolder]);
+
+  const folderScopedFees = useMemo(() => {
+    if (selectedFeeFolderId === null) {
+      return fees;
+    }
+    return fees.filter((f) => feeMatchesFolder(f, selectedFeeFolderId));
+  }, [fees, selectedFeeFolderId, feeMatchesFolder]);
+
+  const folderFeeCounts = useMemo(() => {
+    let paid = 0;
+    let pending = 0;
+    let verificationPending = 0;
+    for (const f of folderScopedFees) {
+      if (f.status === "paid") {
+        paid += 1;
+      } else if (f.status === "verification_pending") {
+        verificationPending += 1;
+      } else {
+        pending += 1;
+      }
+    }
+    return {
+      all: folderScopedFees.length,
+      paid,
+      pending,
+      verificationPending,
+    };
+  }, [folderScopedFees]);
+
   const filteredFees = useMemo(() => {
     const q = feeSearch.trim().toLowerCase();
-    return fees.filter((f) => {
+    return folderScopedFees.filter((f) => {
       if (feeFilter !== "all" && f.status !== feeFilter) {
         return false;
-      }
-      if (selectedFeeFolderId !== "all") {
-        const stuBatchIds = studentMap.get(f.student_id)?.batch_ids ?? [];
-        const activeBatchIds = stuBatchIds.filter((id) => batchMap.has(id));
-        if (selectedFeeFolderId === "unassigned") {
-          if (activeBatchIds.length > 0) {
-            return false;
-          }
-        } else if (!activeBatchIds.includes(selectedFeeFolderId)) {
-          const targetBatchName = batchMap.get(selectedFeeFolderId)?.name;
-          if (!targetBatchName || !(f.batch_names ?? []).includes(targetBatchName)) {
-            return false;
-          }
-        }
       }
       if (!q) {
         return true;
@@ -605,7 +682,7 @@ export function OwnerDashboard({
         batchText.includes(q)
       );
     });
-  }, [fees, feeFilter, selectedFeeFolderId, feeSearch, studentMap, batchMap]);
+  }, [folderScopedFees, feeFilter, feeSearch, studentMap, batchMap]);
 
   const appUrl =
     getPublicEnv().publicAppUrl ||
@@ -1967,7 +2044,10 @@ export function OwnerDashboard({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "fees"}
-                onClick={() => setActiveTab("fees")}
+                onClick={() => {
+                  setActiveTab("fees");
+                  setSelectedFeeFolderId(null);
+                }}
                 className={`relative flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "fees"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
@@ -2193,7 +2273,7 @@ export function OwnerDashboard({
                             className="mt-2.5 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-50"
                           >
                             <ArrowUpRight className="h-3.5 w-3.5" />
-                            Promote / Bulk Update Batch
+                            Promote Batch
                           </button>
                         </div>
                       </div>
@@ -3030,111 +3110,229 @@ export function OwnerDashboard({
                 </div>
               )}
 
-              {/* Batch Folder Tabs in Fees & UPI */}
-              {batches.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2.5">
-                  <span className="inline-flex items-center gap-1 px-2 text-xs font-bold text-slate-500">
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    Batch Folders:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFeeFolderId("all")}
-                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                      selectedFeeFolderId === "all"
-                        ? "bg-indigo-600 text-white shadow-xs"
-                        : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
-                    }`}
-                  >
-                    All Batches ({fees.length})
-                  </button>
-                  {batches.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setSelectedFeeFolderId(b.id)}
-                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                        selectedFeeFolderId === b.id
-                          ? "bg-indigo-600 text-white shadow-xs"
-                          : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {b.name}
-                    </button>
-                  ))}
-                  {unassignedStudents.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedFeeFolderId("unassigned")}
-                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                        selectedFeeFolderId === "unassigned"
-                          ? "bg-indigo-600 text-white shadow-xs"
-                          : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      Unassigned
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Filter + Search */}
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      { key: "all", label: `All (${fees.length})` },
-                      {
-                        key: "verification_pending",
-                        label: `Verification Pending (${computedFeeSummary.verification_pending_count})`,
-                      },
-                      { key: "pending", label: `Pending (${computedFeeSummary.pending_count})` },
-                      { key: "paid", label: `Paid (${computedFeeSummary.paid_count})` },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => setFeeFilter(item.key)}
-                      className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                        feeFilter === item.key
-                          ? "bg-indigo-600 text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="relative w-full sm:w-72">
-                  <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+              {/* Top Search Bar (always find any student directly across all batches) */}
+              {selectedFeeFolderId === null && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
                   <input
                     type="text"
                     value={feeSearch}
                     onChange={(e) => setFeeSearch(e.target.value)}
                     placeholder="Search student name, roll no, or fee..."
-                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-10 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
                   />
                   {feeSearch && (
                     <button
                       type="button"
                       onClick={() => setFeeSearch("")}
                       aria-label="Reset fee search"
-                      className="absolute top-2.5 right-2 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                      className="absolute top-2.5 right-2.5 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   )}
                 </div>
-              </div>
+              )}
 
-              {/* Fee Ledger Cards */}
-              {filteredFees.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-                  No fee records found for this filter.
-                </div>
+              {/* Batch-Wise Fee Folder Cards (Default View when no folder is open & no search query) */}
+              {selectedFeeFolderId === null && !feeSearch.trim() ? (
+                batches.length === 0 && feeFolderStats.unassigned.totalFees === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500">
+                    No batches or fee records yet. Create a batch or click "Generate Current Month Fees Now" above.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {batches.map((b) => {
+                      const stats = feeFolderStats.byBatchId.get(b.id) ?? {
+                        totalFees: 0,
+                        paidStudentsCount: 0,
+                        pendingStudentsCount: 0,
+                        totalPendingAmount: 0,
+                      };
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedFeeFolderId(b.id);
+                            setFeeFilter("all");
+                          }}
+                          className="group flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 text-left transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:shadow-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
+                                <FolderOpen className="h-5 w-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
+                                  {b.name}
+                                </h3>
+                                <p className="truncate text-xs text-slate-500">
+                                  {b.subject || "General"}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 shadow-2xs ring-1 ring-slate-200/70">
+                              {b.monthly_fee !== undefined && b.monthly_fee !== null
+                                ? `₹${b.monthly_fee.toLocaleString("en-IN")}/mo`
+                                : "Fee not set"}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="rounded-md bg-emerald-100/80 px-2 py-0.5 font-bold text-emerald-800">
+                                Paid: {stats.paidStudentsCount}
+                              </span>
+                              <span className="rounded-md bg-amber-100/80 px-2 py-0.5 font-bold text-amber-800">
+                                Pending: {stats.pendingStudentsCount}
+                              </span>
+                            </div>
+                            <span className="font-extrabold text-amber-900">
+                              ₹{stats.totalPendingAmount.toLocaleString("en-IN")} pending
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {feeFolderStats.unassigned.totalFees > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFeeFolderId("unassigned");
+                          setFeeFilter("all");
+                        }}
+                        className="group flex flex-col justify-between rounded-2xl border border-amber-200/90 bg-amber-50/50 p-4 text-left transition hover:border-amber-300 hover:bg-amber-50 hover:shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 transition group-hover:bg-amber-600 group-hover:text-white">
+                              <FolderOpen className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
+                                Unassigned / Other Fees
+                              </h3>
+                              <p className="truncate text-xs text-slate-500">
+                                Students not enrolled in an active batch
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/70 pt-2.5 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-md bg-emerald-100/80 px-2 py-0.5 font-bold text-emerald-800">
+                              Paid: {feeFolderStats.unassigned.paidStudentsCount}
+                            </span>
+                            <span className="rounded-md bg-amber-100/80 px-2 py-0.5 font-bold text-amber-800">
+                              Pending: {feeFolderStats.unassigned.pendingStudentsCount}
+                            </span>
+                          </div>
+                          <span className="font-extrabold text-amber-900">
+                            ₹{feeFolderStats.unassigned.totalPendingAmount.toLocaleString("en-IN")} pending
+                          </span>
+                        </div>
+                      </button>
+                    )}
+                  </div>
+                )
               ) : (
-                <div className="space-y-3">
+                <>
+                  {/* Opened Batch Folder Header */}
+                  {selectedFeeFolderId !== null && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFeeFolderId(null);
+                            setFeeFilter("all");
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] shadow-2xs transition hover:bg-slate-50"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          <span>Back to All Batches</span>
+                        </button>
+                        <div>
+                          <h3 className="text-sm font-extrabold text-[#0F172A] sm:text-base">
+                            {selectedFeeFolderId === "unassigned"
+                              ? "Unassigned / Other Fees"
+                              : (batchMap.get(selectedFeeFolderId)?.name ?? "Batch Fees")}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            {folderFeeCounts.all} fee record(s)
+                            {selectedFeeFolderId !== "unassigned" &&
+                            batchMap.get(selectedFeeFolderId)?.monthly_fee !== undefined &&
+                            batchMap.get(selectedFeeFolderId)?.monthly_fee !== null
+                              ? ` • ₹${batchMap.get(selectedFeeFolderId)?.monthly_fee?.toLocaleString("en-IN")}/mo`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filter + Search */}
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { key: "all", label: `All (${folderFeeCounts.all})` },
+                          {
+                            key: "verification_pending",
+                            label: `Verification Pending (${folderFeeCounts.verificationPending})`,
+                          },
+                          { key: "pending", label: `Pending (${folderFeeCounts.pending})` },
+                          { key: "paid", label: `Paid (${folderFeeCounts.paid})` },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => setFeeFilter(item.key)}
+                          className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            feeFilter === item.key
+                              ? "bg-indigo-600 text-white"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    {selectedFeeFolderId !== null && (
+                      <div className="relative w-full sm:w-72">
+                        <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+                        <input
+                          type="text"
+                          value={feeSearch}
+                          onChange={(e) => setFeeSearch(e.target.value)}
+                          placeholder="Search student name, roll no, or fee..."
+                          className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
+                        />
+                        {feeSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setFeeSearch("")}
+                            aria-label="Reset fee search"
+                            className="absolute top-2.5 right-2 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Fee Ledger Cards */}
+                  {filteredFees.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
+                      No fee records found for this filter.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
                   {filteredFees.map((fee) => {
                     const targetPhone = fee.parent_phone_e164 || fee.phone_e164;
                     const fallbackBatches = (studentMap.get(fee.student_id)?.batch_ids ?? [])
@@ -3414,7 +3612,9 @@ export function OwnerDashboard({
                       </article>
                     );
                   })}
-                </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           ) : activeTab === "tests" ? (
@@ -4107,9 +4307,11 @@ export function OwnerDashboard({
                         const nextId = e.target.value;
                         setStuBatchId(nextId);
                         const b = batches.find((item) => item.id === nextId);
-                        if (b?.monthly_fee !== undefined && b?.monthly_fee !== null) {
-                          setStuMonthlyFee(String(b.monthly_fee));
-                        }
+                        setStuMonthlyFee(
+                          b?.monthly_fee !== undefined && b?.monthly_fee !== null
+                            ? String(b.monthly_fee)
+                            : "",
+                        );
                       }}
                       className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                     >
@@ -4807,7 +5009,7 @@ export function OwnerDashboard({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-lg font-extrabold text-[#0F172A]">
-                  Promote / Bulk Update Batch
+                  Promote Batch
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Update class name, fee, timing, and teacher for {promotingBatch.name} in 1 click.
