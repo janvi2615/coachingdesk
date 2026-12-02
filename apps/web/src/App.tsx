@@ -324,6 +324,8 @@ export function App() {
             : null,
   );
   const loadRequestSeqRef = useRef<number>(0);
+  const explicitSignOutRef = useRef<boolean>(false);
+  const signOutPromiseRef = useRef<Promise<void> | null>(null);
 
   const clearCachedUserState = useCallback(() => {
     loadRequestSeqRef.current += 1;
@@ -345,13 +347,27 @@ export function App() {
     if (!supabase) {
       return;
     }
-    try {
-      await supabase.auth.signOut({ scope: "local" });
-    } catch {
+    if (signOutPromiseRef.current) {
+      await signOutPromiseRef.current;
+      return;
+    }
+    const task = (async () => {
       try {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: "local" });
       } catch {
-        // Ignore signOut errors when offline or mocked.
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // Ignore signOut errors when offline or mocked.
+        }
+      }
+    })();
+    signOutPromiseRef.current = task;
+    try {
+      await task;
+    } finally {
+      if (signOutPromiseRef.current === task) {
+        signOutPromiseRef.current = null;
       }
     }
   }, [supabase]);
@@ -418,6 +434,7 @@ export function App() {
         return;
       }
       if (
+        explicitSignOutRef.current ||
         initialQuery ||
         initialStaffPinQuery ||
         authChannelRef.current === "student" ||
@@ -455,8 +472,15 @@ export function App() {
       ) {
         return;
       }
+      if (explicitSignOutRef.current && event !== "SIGNED_IN") {
+        return;
+      }
+      if (event === "TOKEN_REFRESHED" && authChannelRef.current !== "supabase") {
+        return;
+      }
       const token = session?.access_token ?? null;
       if (token && event !== "SIGNED_OUT") {
+        explicitSignOutRef.current = false;
         authChannelRef.current = "supabase";
         writeStoredStaffPinToken(null);
         writeStoredStudentSession(null);
@@ -487,6 +511,7 @@ export function App() {
       const normalizedPhone = normalizeIndianPhone(phone) ?? phone.trim();
       const cleanedPin = pin.replace(/\D/g, "").slice(0, 4);
       const res = await apiStaffPinLogin(normalizedPhone, cleanedPin);
+      explicitSignOutRef.current = false;
       authChannelRef.current = "staff_pin";
       await clearSupabaseSessionSafely();
       clearAllStorageKeys();
@@ -511,6 +536,7 @@ export function App() {
         phoneE164: res.student.phone_e164,
         studentName: res.student.full_name,
       };
+      explicitSignOutRef.current = false;
       authChannelRef.current = "student";
       await clearSupabaseSessionSafely();
       clearAllStorageKeys();
@@ -647,8 +673,12 @@ export function App() {
     if (!supabase) {
       throw new Error("Authentication service is not configured. Please check your setup.");
     }
+    explicitSignOutRef.current = true;
+    authChannelRef.current = null;
+    await clearSupabaseSessionSafely();
     clearAllStorageKeys();
     clearCachedUserState();
+    explicitSignOutRef.current = false;
     authChannelRef.current = "supabase";
     handlePortalTabChange("staff");
 
@@ -682,6 +712,7 @@ export function App() {
   }
 
   async function handleSignOut() {
+    explicitSignOutRef.current = true;
     authChannelRef.current = null;
     clearUrlQueryParams();
     clearAllStorageKeys();

@@ -783,80 +783,82 @@ export function TeacherDashboard({
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
-        <section className="rounded-3xl bg-gradient-to-r from-sky-600 to-indigo-600 p-5 text-white shadow-lg shadow-sky-200/60 sm:p-8">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div className="min-w-0">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
-                <BookOpen className="h-3.5 w-3.5" />
-                {title}
-              </span>
-              <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
-                {activeMembership.institute_name}
-              </h1>
-              <p className="mt-1 text-sm text-sky-100">
-                10-second attendance, test marks, study notes, and AI question papers in one place.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              disabled={batches.length === 0}
-              onClick={() => setActiveTab("attendance")}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              Mark Attendance
-            </button>
-          </div>
-
-          {activeTab === "attendance" && !onSwitchToOwnerView && (
-            <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 text-xs text-sky-100 backdrop-blur-xs">
-              <span className="font-semibold text-white">Teacher Workspace:</span>
-              <span>Batch creation, student admissions, fee records, and staff settings are managed by your Institute Owner.</span>
-            </div>
-          )}
-        </section>
-
-        {/* Summary Cards (shown only on Attendance tab) */}
         {activeTab === "attendance" && (
-        <section className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Active Batches</span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
-                <CalendarDays className="h-4 w-4" />
-              </div>
-            </div>
-            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{batches.length} Batches</p>
-            <p className="mt-1 text-xs text-slate-500">Tap any batch below to switch</p>
-          </div>
+          <>
+            <section className="rounded-3xl bg-gradient-to-r from-sky-600 to-indigo-600 p-5 text-white shadow-lg shadow-sky-200/60 sm:p-8">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    {title}
+                  </span>
+                  <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
+                    {activeMembership.institute_name}
+                  </h1>
+                  <p className="mt-1 text-sm text-sky-100">
+                    10-second attendance, test marks, study notes, and AI question papers in one place.
+                  </p>
+                </div>
 
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Today's Attendance</span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-                <ClipboardCheck className="h-4 w-4" />
+                <button
+                  type="button"
+                  disabled={batches.length === 0}
+                  onClick={() => setActiveTab("attendance")}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                >
+                  <ClipboardCheck className="h-4 w-4" />
+                  Mark Attendance
+                </button>
               </div>
-            </div>
-            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">
-              {presentCount} Present • {absentCount} Absent
-            </p>
-            <p className="mt-1 truncate text-xs text-slate-500">
-              {selectedBatch ? selectedBatch.name : "Select Batch"}
-            </p>
-          </div>
 
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Total Enrollments</span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-                <Users className="h-4 w-4" />
+              {!onSwitchToOwnerView && (
+                <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 text-xs text-sky-100 backdrop-blur-xs">
+                  <span className="font-semibold text-white">Teacher Workspace:</span>
+                  <span>Batch creation, student admissions, fee records, and staff settings are managed by your Institute Owner.</span>
+                </div>
+              )}
+            </section>
+
+            {/* Summary Cards (shown only on Attendance tab) */}
+            <section className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-500">Active Batches</span>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                    <CalendarDays className="h-4 w-4" />
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{batches.length} Batches</p>
+                <p className="mt-1 text-xs text-slate-500">Tap any batch below to switch</p>
               </div>
-            </div>
-            <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{totalStudentsCount} Students</p>
-            <p className="mt-1 text-xs text-slate-500">Across all assigned batches</p>
-          </div>
-        </section>
+
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-500">Today's Attendance</span>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                    <ClipboardCheck className="h-4 w-4" />
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">
+                  {presentCount} Present • {absentCount} Absent
+                </p>
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {selectedBatch ? selectedBatch.name : "Select Batch"}
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-500">Total Enrollments</span>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <Users className="h-4 w-4" />
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xl font-extrabold text-[#0F172A] sm:mt-3">{totalStudentsCount} Students</p>
+                <p className="mt-1 text-xs text-slate-500">Across all assigned batches</p>
+              </div>
+            </section>
+          </>
         )}
 
         {error && (

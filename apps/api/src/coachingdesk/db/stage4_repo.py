@@ -1014,6 +1014,13 @@ def serialize_student_practice_paper(
     elif is_locked:
         lock_reason = "ended"
 
+    if is_before_start:
+        paper_status = "upcoming"
+    elif is_after_end:
+        paper_status = "closed"
+    else:
+        paper_status = "open"
+
     if is_locked:
         questions_out: list[dict[str, Any]] = []
     elif answer_key_visible:
@@ -1040,6 +1047,7 @@ def serialize_student_practice_paper(
         "answer_key_visible": answer_key_visible,
         "scheduled_start_at": start_at.isoformat() if start_at else None,
         "scheduled_end_at": end_at.isoformat() if end_at else None,
+        "status": paper_status,
         "is_locked": is_locked,
         "lock_reason": lock_reason,
         "server_now": current_now.isoformat(),

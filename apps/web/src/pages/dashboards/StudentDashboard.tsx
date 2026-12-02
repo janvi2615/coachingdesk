@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -87,15 +87,18 @@ export function StudentDashboard({
   const [activeFeePayId, setActiveFeePayId] = useState<string | null>(null);
   const [showStudentPin, setShowStudentPin] = useState<boolean>(false);
   const [subscriptionExpired, setSubscriptionExpired] = useState<boolean>(false);
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  const hasLoadedOverviewRef = useRef<boolean>(false);
 
   const loadOverview = useCallback(async () => {
     // Keep cached overview visible during background refresh to prevent layout thrashing
-    if (!overview) {
+    if (!hasLoadedOverviewRef.current) {
       setLoading(true);
     }
     setError(null);
     try {
       const data = await fetchStudentOverview({ accessToken });
+      hasLoadedOverviewRef.current = true;
       setOverview(data);
       const firstUnpaid = (data.fees ?? []).find((f) => f.status !== "paid");
       setActiveFeePayId((current) => current ?? firstUnpaid?.id ?? null);
@@ -104,13 +107,13 @@ export function StudentDashboard({
         setSubscriptionExpired(true);
         return;
       }
-      if (!overview) {
+      if (!hasLoadedOverviewRef.current) {
         setError(err instanceof Error ? err.message : "Unable to load student profile details.");
       }
     } finally {
       setLoading(false);
     }
-  }, [accessToken, overview]);
+  }, [accessToken]);
 
   function handleFeeUpdated(updatedFee: StudentPortalFeeItem) {
     setOverview((prev) => {
@@ -162,7 +165,13 @@ export function StudentDashboard({
       },
       Math.max(500, minDelayMs),
     );
-    return () => window.clearTimeout(timeoutId);
+    const intervalId = window.setInterval(() => {
+      setCountdownNowMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+    };
   }, [overview?.practice_papers, loadOverview]);
 
   const averageMarksPct = useMemo(() => {
@@ -1183,6 +1192,22 @@ export function StudentDashboard({
                               minute: "2-digit",
                             })
                           : "";
+                        const isStartToday = startDateObj
+                          ? startDateObj.toDateString() === new Date(countdownNowMs).toDateString()
+                          : false;
+                        const remainingMs = startDateObj
+                          ? Math.max(0, startDateObj.getTime() - countdownNowMs)
+                          : 0;
+                        const totalSec = Math.floor(remainingMs / 1000);
+                        const remHours = Math.floor(totalSec / 3600);
+                        const remMins = Math.floor((totalSec % 3600) / 60);
+                        const remSecs = totalSec % 60;
+                        const countdownText =
+                          remainingMs > 0 && remainingMs < 24 * 60 * 60 * 1000
+                            ? remHours > 0
+                              ? `${remHours}h ${remMins}m ${remSecs}s`
+                              : `${remMins}m ${remSecs}s`
+                            : null;
 
                         return (
                           <article
@@ -1253,11 +1278,25 @@ export function StudentDashboard({
                             {isLocked ? (
                               <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-white px-3.5 py-3 text-xs text-amber-950">
                                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                                <div>
-                                  <p className="font-bold">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                                      {paper.lock_reason === "ended" || paper.status === "closed"
+                                        ? "Test Closed"
+                                        : "Upcoming Test"}
+                                    </span>
+                                    {countdownText && paper.lock_reason !== "ended" && (
+                                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                                        Unlocks in {countdownText}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 font-bold">
                                     {paper.lock_reason === "ended" && endDateObj
                                       ? `Test Window Closed — Ended on ${endDateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} at ${endDateObj.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`
-                                      : `Scheduled Test — Unlocks on ${formattedStartDate} at ${formattedStartTime}`}
+                                      : isStartToday
+                                        ? `Starts Today at ${formattedStartTime} 🔒`
+                                        : `Starts on ${formattedStartDate} at ${formattedStartTime} 🔒`}
                                   </p>
                                   {paper.lock_reason !== "ended" && endDateObj && (
                                     <p className="mt-0.5 text-[11px] text-amber-800">

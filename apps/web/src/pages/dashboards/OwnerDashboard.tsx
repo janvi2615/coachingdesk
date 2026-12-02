@@ -27,6 +27,7 @@ import {
   Loader2,
   Megaphone,
   MessageCircle,
+  MoreVertical,
   Pencil,
   Plus,
   Printer,
@@ -230,6 +231,7 @@ export function OwnerDashboard({
   // Student form state (create & edit) & Student Details modal state
   const [modalError, setModalError] = useState<string | null>(null);
   const [detailStudent, setDetailStudent] = useState<StudentItem | null>(null);
+  const [openStudentMenuId, setOpenStudentMenuId] = useState<string | null>(null);
   const [generatingProgressCardId, setGeneratingProgressCardId] = useState<string | null>(null);
   const [copiedCredStudentId, setCopiedCredStudentId] = useState<string | null>(null);
   const [editingStudent, setEditingStudent] = useState<StudentItem | null>(null);
@@ -1540,114 +1542,136 @@ export function OwnerDashboard({
         appUrl,
       }),
     );
+    const stuFees = fees.filter((f) => f.student_id === stu.id);
+    const hasPendingFee = stuFees.some((f) => f.status !== "paid");
+    const hasPaidFee = stuFees.length > 0 && !hasPendingFee;
+    const isMenuOpen = openStudentMenuId === stu.id;
+
     return (
       <div
         key={stu.id}
-        className="flex flex-col justify-between gap-2.5 py-3 sm:flex-row sm:items-center"
+        className="relative flex items-center justify-between gap-2 py-2.5 px-1"
       >
         <button
           type="button"
-          onClick={() => setDetailStudent(stu)}
+          onClick={() => {
+            setOpenStudentMenuId(null);
+            setDetailStudent(stu);
+          }}
           className="min-w-0 flex-1 text-left transition hover:opacity-85"
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-extrabold text-[#0F172A] underline-offset-2 hover:underline">
+            <span className="truncate text-sm font-extrabold text-[#0F172A]">
               {stu.full_name}
             </span>
             {stu.roll_number && (
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                Roll: {stu.roll_number}
-              </span>
-            )}
-            {stu.course && (
-              <span className="rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700">
-                {stu.course}
-              </span>
-            )}
-            {stu.login_pin && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-800">
-                <KeyRound className="h-3 w-3" />
-                PIN: {stu.login_pin}
-              </span>
-            )}
-            {typeof stu.attendance_percentage === "number" && (
-              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
-                Att: {stu.attendance_percentage}%
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                #{stu.roll_number}
               </span>
             )}
           </div>
-          <p className="mt-1 break-words text-xs text-slate-600">
-            Mobile: <strong className="text-[#0F172A]">{stu.phone_e164}</strong>
-            {stu.parent_name ? ` • Parent: ${stu.parent_name}` : ""}
-            {stu.parent_phone_e164 ? ` (${stu.parent_phone_e164})` : ""}
-          </p>
-          {searchQuery.trim() !== "" && (
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {stu.batch_ids.length > 0 ? (
-                stu.batch_ids.map((bId) => (
-                  <span
-                    key={bId}
-                    className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
-                  >
-                    {batchMap.get(bId)?.name ?? "Batch"}
-                  </span>
-                ))
-              ) : (
-                <span className="text-[11px] text-amber-700">Not Enrolled</span>
-              )}
-            </div>
-          )}
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            {typeof stu.attendance_percentage === "number" && (
+              <span className="rounded bg-sky-50 px-1.5 py-0.5 font-bold text-sky-700">
+                Att: {stu.attendance_percentage}%
+              </span>
+            )}
+            {hasPendingFee ? (
+              <span className="rounded bg-amber-50 px-1.5 py-0.5 font-bold text-amber-800">
+                Fee Pending
+              </span>
+            ) : hasPaidFee ? (
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-700">
+                Fee Paid
+              </span>
+            ) : (
+              <span className="text-slate-500">{stu.phone_e164}</span>
+            )}
+            {searchQuery.trim() !== "" &&
+              stu.batch_ids.map((bId) => (
+                <span
+                  key={bId}
+                  className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700"
+                >
+                  {batchMap.get(bId)?.name ?? "Batch"}
+                </span>
+              ))}
+          </div>
         </button>
 
-        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:justify-end">
-          <button
-            type="button"
-            onClick={() => setDetailStudent(stu)}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100"
-          >
-            <Eye className="h-3.5 w-3.5 shrink-0" />
-            <span>Details</span>
-          </button>
-          <button
-            type="button"
-            aria-label={`Copy credentials ${stu.full_name}`}
-            onClick={() => void handleCopyStudentCredentials(stu)}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
-          >
-            <Copy className="h-3.5 w-3.5 shrink-0" />
-            <span>{copiedCredStudentId === stu.id ? "Copied!" : "Copy PIN"}</span>
-          </button>
+        <div className="relative flex shrink-0 items-center gap-1">
           <a
             href={inviteUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-initial"
+            aria-label={`Share login on WhatsApp for ${stu.full_name}`}
+            title="Share Login on WhatsApp"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100"
           >
-            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>Share Login on WhatsApp</span>
+            <MessageCircle className="h-4 w-4" />
           </a>
           <button
             type="button"
-            aria-label={`Edit student ${stu.full_name}`}
-            onClick={() => openEditStudentModal(stu)}
-            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-indigo-50 hover:text-indigo-700"
+            aria-label={`More actions for ${stu.full_name}`}
+            aria-expanded={isMenuOpen}
+            onClick={() => setOpenStudentMenuId(isMenuOpen ? null : stu.id)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50"
           >
-            <Pencil className="h-3.5 w-3.5" />
+            <MoreVertical className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            aria-label={`Delete student ${stu.full_name}`}
-            onClick={() =>
-              setDeleteTarget({
-                kind: "student",
-                id: stu.id,
-                name: stu.full_name,
-              })
-            }
-            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+
+          {isMenuOpen && (
+            <div className="absolute top-10 right-0 z-30 w-44 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenStudentMenuId(null);
+                  setDetailStudent(stu);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
+              >
+                <Eye className="h-3.5 w-3.5 text-indigo-600" />
+                <span>View Details</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenStudentMenuId(null);
+                  void handleCopyStudentCredentials(stu);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
+              >
+                <Copy className="h-3.5 w-3.5 text-slate-600" />
+                <span>{copiedCredStudentId === stu.id ? "Copied PIN!" : "Copy Login PIN"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenStudentMenuId(null);
+                  openEditStudentModal(stu);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
+              >
+                <Pencil className="h-3.5 w-3.5 text-slate-600" />
+                <span>Edit Student</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenStudentMenuId(null);
+                  setDeleteTarget({
+                    kind: "student",
+                    id: stu.id,
+                    name: stu.full_name,
+                  });
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete Student</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -2236,7 +2260,7 @@ export function OwnerDashboard({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search any student by name, roll no, or phone..."
+                  placeholder="Search any student across all classes..."
                   className="min-h-[46px] w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pr-10 pl-10 text-base text-[#0F172A] transition focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
                 />
                 {searchQuery && (
@@ -2309,6 +2333,14 @@ export function OwnerDashboard({
                             </p>
                           </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => openStudentModal(selectedFolderBatch?.id)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-indigo-700"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Add Student</span>
+                        </button>
                       </div>
 
                       {folderStudents.length === 0 ? (

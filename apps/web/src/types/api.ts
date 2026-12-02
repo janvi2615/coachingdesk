@@ -604,6 +604,7 @@ export interface StudentPracticePaperItem extends PublishedPaperItem {
   batch_name: string;
   question_count?: number;
   answer_key_visible?: boolean;
+  status?: "upcoming" | "open" | "closed";
   is_locked?: boolean;
   lock_reason?: "not_started" | "ended" | null;
   server_now?: string | null;

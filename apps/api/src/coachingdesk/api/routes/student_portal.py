@@ -113,6 +113,7 @@ class StudentPracticePaperItem(BaseModel):
     answer_key_visible: bool = True
     scheduled_start_at: str | None = None
     scheduled_end_at: str | None = None
+    status: str = "open"
     is_locked: bool = False
     lock_reason: str | None = None
     server_now: str | None = None
