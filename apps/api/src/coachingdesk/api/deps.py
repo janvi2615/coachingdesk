@@ -9,9 +9,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import AuthenticatedUser, verify_supabase_jwt
 from coachingdesk.db.repositories import get_active_membership
 from coachingdesk.db.session import DatabaseManager, set_rls_context
+from coachingdesk.db.subscriptions_repo import get_or_create_institute_subscription
 
 RoleName = Literal["owner", "admin", "faculty", "counselor", "front_desk"]
 ALLOWED_ROLES: frozenset[str] = frozenset({"owner", "admin", "faculty", "counselor", "front_desk"})
@@ -149,18 +151,28 @@ async def get_institute_context(
 
 def require_roles(
     *allowed_roles: RoleName,
+    allow_expired_subscription: bool = False,
 ) -> Callable[..., Coroutine[Any, Any, InstituteContext]]:
     """Return a dependency that restricts an endpoint to specific institute roles."""
     allowed_set = frozenset(allowed_roles)
 
     async def _guard(
         ctx: Annotated[InstituteContext, Depends(get_institute_context)],
+        session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> InstituteContext:
         if ctx.role not in allowed_set:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission for this action",
             )
+        if not allow_expired_subscription:
+            snap = await get_or_create_institute_subscription(session, ctx.institute_id)
+            if snap.is_blocked:
+                raise ApiCodeError(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+                    message="Your institute's subscription has expired. Please contact your coaching owner.",
+                )
         return ctx
 
     return _guard

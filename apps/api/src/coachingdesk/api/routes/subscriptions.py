@@ -222,7 +222,10 @@ async def read_institute_subscription(
 async def create_subscription_checkout(
     request: Request,
     payload: CheckoutRequest,
-    ctx: Annotated[InstituteContext, Depends(require_roles("owner", "admin"))],
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("owner", "admin", allow_expired_subscription=True)),
+    ],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CheckoutResponse:
     """Create a real Razorpay order or UPI checkout reference for the institute owner."""
@@ -311,7 +314,10 @@ async def create_subscription_checkout(
 async def verify_subscription_payment(
     request: Request,
     payload: VerifyPaymentRequest,
-    ctx: Annotated[InstituteContext, Depends(require_roles("owner", "admin"))],
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("owner", "admin", allow_expired_subscription=True)),
+    ],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> SubscriptionStatusResponse:
     """Cryptographically verify a Razorpay HMAC-SHA256 payment signature before activating."""
@@ -386,7 +392,10 @@ async def verify_subscription_payment(
 async def submit_upi_subscription_proof(
     request: Request,
     payload: UpiProofRequest,
-    ctx: Annotated[InstituteContext, Depends(require_roles("owner", "admin"))],
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("owner", "admin", allow_expired_subscription=True)),
+    ],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> SubscriptionStatusResponse:
     """Submit a UPI UTR & proof for manual Super-Admin verification (does NOT activate)."""

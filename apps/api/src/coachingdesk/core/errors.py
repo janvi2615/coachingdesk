@@ -32,6 +32,16 @@ class ErrorResponse(BaseModel):
     error: ErrorBody
 
 
+class ApiCodeError(Exception):
+    """Application exception carrying a specific HTTP status and machine-readable code."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
 def _error_response(
     status_code: int,
     code: str,
@@ -61,6 +71,13 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, Any]]:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiCodeError)
+    async def api_code_exception_handler(
+        _request: Request,
+        exc: ApiCodeError,
+    ) -> JSONResponse:
+        return _error_response(exc.status_code, exc.code, exc.message)
+
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(
         _request: Request,

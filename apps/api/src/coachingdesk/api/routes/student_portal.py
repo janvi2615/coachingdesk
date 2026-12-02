@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_current_user, get_user_db_session
 from coachingdesk.api.routes.ai_papers import PracticeQuestionItem
+from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import AuthenticatedUser
 from coachingdesk.db.operations_repo import ConflictError, NotFoundError, get_student_overview
 from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
@@ -161,6 +162,7 @@ async def read_student_overview(
         session,
         user_id=current_user.user_id,
         user_phone=current_user.phone,
+        institute_id=current_user.institute_id,
     )
     if blocked:
         return StudentOverviewResponse(
@@ -197,6 +199,19 @@ async def submit_student_fee_proof(
     session: Annotated[AsyncSession, Depends(get_user_db_session)],
 ) -> SubmitPaymentProofResponse:
     """Submit a 12-digit UTR or screenshot URL for a student's fee."""
+    blocked = await is_student_portal_blocked(
+        session,
+        user_id=current_user.user_id,
+        user_phone=current_user.phone,
+        institute_id=current_user.institute_id,
+    )
+    if blocked:
+        raise ApiCodeError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+            message="Portal is currently unavailable.",
+        )
+
     try:
         proof_kwargs: dict[str, object] = {
             "fee_id": fee_id,

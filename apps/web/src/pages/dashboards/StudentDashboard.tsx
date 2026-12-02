@@ -30,6 +30,10 @@ import { NOTICE_PRIORITY_META } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { TopBar } from "../../components/TopBar";
 import { UpiPaymentPanel } from "../../components/UpiPaymentPanel";
+import {
+  ApiRequestError,
+  INSTITUTE_SUBSCRIPTION_EXPIRED_CODE,
+} from "../../lib/api";
 import { fetchStudentOverview, submitStudentFeeProof } from "../../lib/operationsClient";
 import { printPracticePaper } from "../../lib/printPaper";
 import { printMonthlyProgressCard } from "../../lib/printProgressCard";
@@ -82,6 +86,7 @@ export function StudentDashboard({
   const [showKeyByPaper, setShowKeyByPaper] = useState<Record<string, boolean>>({});
   const [activeFeePayId, setActiveFeePayId] = useState<string | null>(null);
   const [showStudentPin, setShowStudentPin] = useState<boolean>(false);
+  const [subscriptionExpired, setSubscriptionExpired] = useState<boolean>(false);
 
   const loadOverview = useCallback(async () => {
     // Keep cached overview visible during background refresh to prevent layout thrashing
@@ -95,6 +100,10 @@ export function StudentDashboard({
       const firstUnpaid = (data.fees ?? []).find((f) => f.status !== "paid");
       setActiveFeePayId((current) => current ?? firstUnpaid?.id ?? null);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === INSTITUTE_SUBSCRIPTION_EXPIRED_CODE) {
+        setSubscriptionExpired(true);
+        return;
+      }
       if (!overview) {
         setError(err instanceof Error ? err.message : "Unable to load student profile details.");
       }
@@ -223,7 +232,7 @@ export function StudentDashboard({
   const totalStudyCount =
     (overview?.materials.length ?? 0) + (overview?.practice_papers?.length ?? 0);
 
-  if (overview?.portal_unavailable) {
+  if (subscriptionExpired || overview?.portal_unavailable) {
     return <PortalMaintenanceScreen onSignOut={onSignOut} />;
   }
 

@@ -4,7 +4,13 @@ import { ErrorBanner } from "./components/ErrorBanner";
 import { LoadingScreen } from "./components/LoadingScreen";
 import { OwnerPaywallScreen } from "./components/OwnerPaywallScreen";
 import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
-import { apiStaffPinLogin, apiStudentPinLogin, createInstitute, fetchMe } from "./lib/api";
+import {
+  apiStaffPinLogin,
+  apiStudentPinLogin,
+  createInstitute,
+  fetchMe,
+  SUBSCRIPTION_EXPIRED_EVENT,
+} from "./lib/api";
 import { getPublicEnv } from "./lib/env";
 import { getPublicInviteContext } from "./lib/operationsClient";
 import { fetchInstituteSubscription } from "./lib/subscriptionClient";
@@ -259,6 +265,7 @@ export function App() {
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(
     null,
   );
+  const [subscriptionLockTriggered, setSubscriptionLockTriggered] = useState<boolean>(false);
   const [initialQuery] = useState<QueryAutoLoginParams | null>(() => readStudentQueryParams());
   const [initialStaffPinQuery] = useState<QueryAutoLoginParams | null>(() =>
     readStaffQueryParams(),
@@ -326,6 +333,7 @@ export function App() {
     setStudentPreviewRequested(false);
     setOwnerViewAsTeacher(false);
     setSubscriptionStatus(null);
+    setSubscriptionLockTriggered(false);
     setAutoLoginError(null);
   }, []);
 
@@ -709,6 +717,9 @@ export function App() {
     try {
       const sub = await fetchInstituteSubscription(accessToken, activeInstituteIdForSub);
       setSubscriptionStatus(sub);
+      if (!sub.is_blocked) {
+        setSubscriptionLockTriggered(false);
+      }
     } catch {
       // Keep workspace usable if subscription endpoint is unreachable in legacy/mock setups
     }
@@ -716,6 +727,20 @@ export function App() {
 
   useEffect(() => {
     void refreshSubscription();
+  }, [refreshSubscription]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handleExpiredEvent = () => {
+      setSubscriptionLockTriggered(true);
+      void refreshSubscription();
+    };
+    window.addEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleExpiredEvent);
+    return () => {
+      window.removeEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleExpiredEvent);
+    };
   }, [refreshSubscription]);
 
   if (publicPayFeeId) {
@@ -735,6 +760,9 @@ export function App() {
   }
 
   if (studentSession) {
+    if (subscriptionLockTriggered) {
+      return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+    }
     return (
       <StudentDashboard
         key={`student:${studentSession.phoneE164}`}
@@ -837,25 +865,32 @@ export function App() {
     meData.memberships[0];
   const resolvedRole = resolveMembershipAppRole(activeMembership.role);
 
-  if (
-    subscriptionStatus &&
-    subscriptionStatus.institute_id === activeMembership.institute_id &&
-    subscriptionStatus.is_blocked
-  ) {
-    if (resolvedRole === "owner") {
+  const isSubscriptionBlockedForActiveInstitute =
+    (subscriptionStatus &&
+      subscriptionStatus.institute_id === activeMembership.institute_id &&
+      subscriptionStatus.is_blocked) ||
+    subscriptionLockTriggered;
+
+  if (isSubscriptionBlockedForActiveInstitute) {
+    if (resolvedRole === "owner" && subscriptionStatus) {
       return (
         <OwnerPaywallScreen
           instituteId={activeMembership.institute_id}
           instituteName={activeMembership.institute_name}
           accessToken={accessToken}
           subscription={subscriptionStatus}
-          onUnlocked={(updated) => setSubscriptionStatus(updated)}
+          onUnlocked={(updated) => {
+            setSubscriptionStatus(updated);
+            setSubscriptionLockTriggered(updated.is_blocked);
+          }}
           onRefreshStatus={refreshSubscription}
           onSignOut={() => void handleSignOut()}
         />
       );
     }
-    return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+    if (resolvedRole !== "owner") {
+      return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+    }
   }
 
   if (resolvedRole === "owner") {

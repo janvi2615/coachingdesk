@@ -42,6 +42,9 @@ import type {
 } from "../types/api";
 import { getPublicEnv } from "./env";
 
+export const INSTITUTE_SUBSCRIPTION_EXPIRED_CODE = "INSTITUTE_SUBSCRIPTION_EXPIRED";
+export const SUBSCRIPTION_EXPIRED_EVENT = "coachingdesk:subscription-expired";
+
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly code: string;
@@ -119,6 +122,12 @@ async function requestJson<T>(path: string, options: RequestOptions): Promise<T>
       baseMessage === "Invalid request" && detailMessage
         ? detailMessage
         : (baseMessage ?? detailMessage ?? `Request failed (${response.status}). Please try again.`);
+    if (
+      code === INSTITUTE_SUBSCRIPTION_EXPIRED_CODE &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new CustomEvent(SUBSCRIPTION_EXPIRED_EVENT));
+    }
     throw new ApiRequestError(response.status, code, message);
   }
 

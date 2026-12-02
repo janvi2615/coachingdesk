@@ -498,8 +498,13 @@ async def is_student_portal_blocked(
     *,
     user_id: UUID,
     user_phone: str | None,
+    institute_id: UUID | None = None,
 ) -> bool:
     """Return True if the student's institute subscription is expired or locked."""
+    if institute_id is not None:
+        snap = await get_or_create_institute_subscription(session, institute_id)
+        return snap.is_blocked
+
     clean_phone = (user_phone or "").strip()
     stmt = select(Student.institute_id).where(Student.is_active.is_(True))
     if clean_phone:

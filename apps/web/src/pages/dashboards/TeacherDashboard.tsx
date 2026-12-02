@@ -28,7 +28,9 @@ import {
 
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
+import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { TopBar } from "../../components/TopBar";
+import { SUBSCRIPTION_EXPIRED_EVENT } from "../../lib/api";
 import {
   createBatchMaterial,
   createBatchTest,
@@ -128,6 +130,18 @@ export function TeacherDashboard({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
   const [deletingPaperId, setDeletingPaperId] = useState<string | null>(null);
+  const [subscriptionExpired, setSubscriptionExpired] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handleExpired = () => setSubscriptionExpired(true);
+    window.addEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleExpired);
+    return () => {
+      window.removeEventListener(SUBSCRIPTION_EXPIRED_EVENT, handleExpired);
+    };
+  }, []);
 
   // Attendance state
   const [attendanceDate, setAttendanceDate] = useState<string>(todayIso);
@@ -749,6 +763,10 @@ export function TeacherDashboard({
     } finally {
       setDeletingPaperId(null);
     }
+  }
+
+  if (subscriptionExpired) {
+    return <PortalMaintenanceScreen onSignOut={onSignOut} />;
   }
 
   return (
