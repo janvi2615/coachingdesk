@@ -511,21 +511,21 @@ export function StudentDashboard({
         <nav
           role="tablist"
           aria-label="Student portal sections"
-          className="grid grid-cols-4 gap-1 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-xs sm:gap-2"
+          className="grid grid-cols-5 gap-1 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-xs sm:gap-2"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "overview"}
             onClick={() => setActiveTab("overview")}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+            className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
               activeTab === "overview"
                 ? "bg-emerald-600 text-white shadow-xs"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
             <Home className="h-4 w-4 shrink-0" />
-            <span className="truncate">Home</span>
+            <span className="max-w-full truncate">Home</span>
           </button>
 
           <button
@@ -533,14 +533,14 @@ export function StudentDashboard({
             role="tab"
             aria-selected={activeTab === "marks"}
             onClick={() => setActiveTab("marks")}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+            className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
               activeTab === "marks"
                 ? "bg-emerald-600 text-white shadow-xs"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
             <Award className="h-4 w-4 shrink-0" />
-            <span className="truncate">Marks</span>
+            <span className="max-w-full truncate">Marks</span>
           </button>
 
           <button
@@ -548,17 +548,17 @@ export function StudentDashboard({
             role="tab"
             aria-selected={activeTab === "fees"}
             onClick={() => setActiveTab("fees")}
-            className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+            className={`relative flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
               activeTab === "fees"
                 ? "bg-emerald-600 text-white shadow-xs"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
             <IndianRupee className="h-4 w-4 shrink-0" />
-            <span className="truncate">Fees</span>
+            <span className="max-w-full truncate">Fees</span>
             {pendingFeeCount > 0 && (
               <span
-                className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold sm:text-[10px] ${
+                className={`absolute top-1 right-1 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold sm:static sm:text-[10px] ${
                   activeTab === "fees"
                     ? "bg-white/20 text-white"
                     : "bg-amber-100 text-amber-800"
@@ -574,14 +574,14 @@ export function StudentDashboard({
             role="tab"
             aria-selected={activeTab === "study"}
             onClick={() => setActiveTab("study")}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+            className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
               activeTab === "study"
                 ? "bg-emerald-600 text-white shadow-xs"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
             <BookOpen className="h-4 w-4 shrink-0" />
-            <span className="truncate">Notes & AI</span>
+            <span className="max-w-full truncate">Notes &amp; AI</span>
           </button>
 
           <button
@@ -589,14 +589,15 @@ export function StudentDashboard({
             role="tab"
             aria-selected={activeTab === "history"}
             onClick={() => setActiveTab("history")}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+            className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-bold transition sm:flex-row sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
               activeTab === "history"
                 ? "bg-emerald-600 text-white shadow-xs"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
             <History className="h-4 w-4 shrink-0" />
-            <span className="truncate">Academic History</span>
+            <span className="max-w-full truncate sm:hidden">History</span>
+            <span className="hidden truncate sm:inline">Academic History</span>
           </button>
         </nav>
 

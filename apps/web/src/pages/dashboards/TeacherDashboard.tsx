@@ -46,6 +46,7 @@ import {
   publishBatchAiPaper,
   releaseAiPaperAnswerKey,
   saveBatchAttendance,
+  updateAiPaperSchedule,
 } from "../../lib/operationsClient";
 import { printPracticePaper } from "../../lib/printPaper";
 import { uploadCoachingAsset } from "../../lib/storage";
@@ -195,6 +196,12 @@ export function TeacherDashboard({
   const [publishStartAt, setPublishStartAt] = useState<string>("");
   const [publishEndAt, setPublishEndAt] = useState<string>("");
   const [releasingKeyPaperId, setReleasingKeyPaperId] = useState<string | null>(null);
+  const [editingSchedulePaperId, setEditingSchedulePaperId] = useState<string | null>(null);
+  const [editPaperMode, setEditPaperMode] = useState<PaperMode>("practice");
+  const [editScheduleMode, setEditScheduleMode] = useState<"anytime" | "scheduled">("anytime");
+  const [editStartAt, setEditStartAt] = useState<string>("");
+  const [editEndAt, setEditEndAt] = useState<string>("");
+  const [savingSchedulePaperId, setSavingSchedulePaperId] = useState<string | null>(null);
 
   const session = useMemo(
     () => ({
@@ -748,6 +755,70 @@ export function TeacherDashboard({
       setError(err instanceof Error ? err.message : "Failed to update answer key visibility.");
     } finally {
       setReleasingKeyPaperId(null);
+    }
+  }
+
+  function toLocalDatetimeInput(iso?: string | null): string {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function openEditPaperSchedule(paper: PublishedPaperItem) {
+    setEditingSchedulePaperId(paper.id);
+    setEditPaperMode(paper.paper_mode === "exam" ? "exam" : "practice");
+    if (paper.scheduled_start_at) {
+      setEditScheduleMode("scheduled");
+      setEditStartAt(toLocalDatetimeInput(paper.scheduled_start_at));
+      setEditEndAt(toLocalDatetimeInput(paper.scheduled_end_at));
+    } else {
+      setEditScheduleMode("anytime");
+      setEditStartAt("");
+      setEditEndAt("");
+    }
+  }
+
+  async function handleSavePaperSchedule(paper: PublishedPaperItem) {
+    let scheduledStartIso: string | null = null;
+    let scheduledEndIso: string | null = null;
+    if (editScheduleMode === "scheduled") {
+      if (!editStartAt) {
+        setError("Please select a Scheduled Start Date & Time.");
+        return;
+      }
+      const startDate = new Date(editStartAt);
+      if (Number.isNaN(startDate.getTime())) {
+        setError("Invalid Scheduled Start Date & Time.");
+        return;
+      }
+      scheduledStartIso = startDate.toISOString();
+      if (editEndAt) {
+        const endDate = new Date(editEndAt);
+        if (Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+          setError("Scheduled End Time must be after Start Time.");
+          return;
+        }
+        scheduledEndIso = endDate.toISOString();
+      }
+    }
+
+    setSavingSchedulePaperId(paper.id);
+    setError(null);
+    try {
+      await updateAiPaperSchedule(session, paper.id, {
+        paper_mode: editPaperMode,
+        scheduled_start_at: scheduledStartIso,
+        scheduled_end_at: scheduledEndIso,
+      });
+      setEditingSchedulePaperId(null);
+      setToastMessage(`Schedule updated for "${paper.title}"!`);
+      await loadBatchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update paper schedule.");
+    } finally {
+      setSavingSchedulePaperId(null);
     }
   }
 
@@ -2224,125 +2295,254 @@ export function TeacherDashboard({
                     ) : (
                       <div className="mt-3 divide-y divide-slate-100 rounded-2xl border border-slate-200/80">
                         {aiPapers.map((paper) => (
-                          <div
-                            key={paper.id}
-                            className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
-                          >
-                            <div className="min-w-0">
+                          <div key={paper.id} className="px-4 py-3.5">
+                            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                    {QUESTION_TYPE_LABELS[paper.question_type]}
+                                  </span>
+                                  {paper.paper_mode === "exam" ? (
+                                    <span
+                                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                        paper.answer_key_released
+                                          ? "bg-emerald-50 text-emerald-700"
+                                          : "bg-amber-50 text-amber-800"
+                                      }`}
+                                    >
+                                      {paper.answer_key_released
+                                        ? "Exam Mode • Key Released"
+                                        : "Exam Mode • Key Hidden"}
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                                      Practice Mode
+                                    </span>
+                                  )}
+                                  {paper.scheduled_start_at && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                                      <Lock className="h-3 w-3" />
+                                      {new Date(paper.scheduled_start_at).toLocaleString("en-IN", {
+                                        day: "numeric",
+                                        month: "short",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                      })}
+                                      {paper.scheduled_end_at
+                                        ? ` – ${new Date(paper.scheduled_end_at).toLocaleString("en-IN", {
+                                            day: "numeric",
+                                            month: "short",
+                                            hour: "numeric",
+                                            minute: "2-digit",
+                                          })}`
+                                        : ""}
+                                    </span>
+                                  )}
+                                  <span className="text-xs font-semibold text-slate-500">
+                                    {paper.class_level} • {paper.questions.length} Qs •{" "}
+                                    {paper.total_marks} Marks
+                                  </span>
+                                </div>
+                                <p className="mt-1 break-words text-sm font-bold text-[#0F172A]">
+                                  {paper.title}
+                                </p>
+                                <p className="text-xs text-slate-500">Topic: {paper.topic}</p>
+                              </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
-                                  {QUESTION_TYPE_LABELS[paper.question_type]}
-                                </span>
-                                {paper.paper_mode === "exam" ? (
-                                  <span
-                                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                {paper.paper_mode === "exam" && (
+                                  <button
+                                    type="button"
+                                    disabled={releasingKeyPaperId === paper.id}
+                                    onClick={() => void handleToggleAiPaperAnswerKey(paper)}
+                                    className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial ${
                                       paper.answer_key_released
-                                        ? "bg-emerald-50 text-emerald-700"
-                                        : "bg-amber-50 text-amber-800"
+                                        ? "border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                        : "bg-emerald-600 text-white hover:bg-emerald-700"
                                     }`}
                                   >
+                                    {releasingKeyPaperId === paper.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <KeyRound className="h-3.5 w-3.5" />
+                                    )}
                                     {paper.answer_key_released
-                                      ? "Exam Mode • Key Released"
-                                      : "Exam Mode • Key Hidden"}
-                                  </span>
-                                ) : (
-                                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                                    Practice Mode
-                                  </span>
+                                      ? "Hide Answer Key"
+                                      : "Release Answer Key"}
+                                  </button>
                                 )}
-                                {paper.scheduled_start_at && (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
-                                    <Lock className="h-3 w-3" />
-                                    {new Date(paper.scheduled_start_at).toLocaleString("en-IN", {
-                                      day: "numeric",
-                                      month: "short",
-                                      hour: "numeric",
-                                      minute: "2-digit",
-                                    })}
-                                    {paper.scheduled_end_at
-                                      ? ` – ${new Date(paper.scheduled_end_at).toLocaleString("en-IN", {
-                                          day: "numeric",
-                                          month: "short",
-                                          hour: "numeric",
-                                          minute: "2-digit",
-                                        })}`
-                                      : ""}
-                                  </span>
-                                )}
-                                <span className="text-xs font-semibold text-slate-500">
-                                  {paper.class_level} • {paper.questions.length} Qs •{" "}
-                                  {paper.total_marks} Marks
-                                </span>
-                              </div>
-                              <p className="mt-1 break-words text-sm font-bold text-[#0F172A]">
-                                {paper.title}
-                              </p>
-                              <p className="text-xs text-slate-500">Topic: {paper.topic}</p>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              {paper.paper_mode === "exam" && (
                                 <button
                                   type="button"
-                                  disabled={releasingKeyPaperId === paper.id}
-                                  onClick={() => void handleToggleAiPaperAnswerKey(paper)}
-                                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial ${
-                                    paper.answer_key_released
-                                      ? "border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                                      : "bg-emerald-600 text-white hover:bg-emerald-700"
+                                  onClick={() =>
+                                    editingSchedulePaperId === paper.id
+                                      ? setEditingSchedulePaperId(null)
+                                      : openEditPaperSchedule(paper)
+                                  }
+                                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:flex-initial ${
+                                    editingSchedulePaperId === paper.id
+                                      ? "border-sky-300 bg-sky-50 text-sky-800"
+                                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                                   }`}
                                 >
-                                  {releasingKeyPaperId === paper.id ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <KeyRound className="h-3.5 w-3.5" />
-                                  )}
-                                  {paper.answer_key_released
-                                    ? "Hide Answer Key"
-                                    : "Release Answer Key"}
+                                  <Clock className="h-3.5 w-3.5" />
+                                  {editingSchedulePaperId === paper.id ? "Close" : "Edit Schedule"}
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  printPracticePaper({
-                                    paper,
-                                    instituteName: activeMembership.institute_name,
-                                    mode: "paper_only",
-                                  })
-                                }
-                                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:flex-initial"
-                              >
-                                <Printer className="h-3.5 w-3.5" />
-                                Question Paper PDF
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  printPracticePaper({
-                                    paper,
-                                    instituteName: activeMembership.institute_name,
-                                    mode: "answer_key_only",
-                                  })
-                                }
-                                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 sm:flex-initial"
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                                Answer Key PDF
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingPaperId === paper.id}
-                                onClick={() => void handleDeleteAiPaper(paper.id)}
-                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
-                                aria-label={`Delete ${paper.title}`}
-                              >
-                                {deletingPaperId === paper.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-4 w-4" />
-                                )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    printPracticePaper({
+                                      paper,
+                                      instituteName: activeMembership.institute_name,
+                                      mode: "paper_only",
+                                    })
+                                  }
+                                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:flex-initial"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  Question Paper PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    printPracticePaper({
+                                      paper,
+                                      instituteName: activeMembership.institute_name,
+                                      mode: "answer_key_only",
+                                    })
+                                  }
+                                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 sm:flex-initial"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                  Answer Key PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingPaperId === paper.id}
+                                  onClick={() => void handleDeleteAiPaper(paper.id)}
+                                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+                                  aria-label={`Delete ${paper.title}`}
+                                >
+                                  {deletingPaperId === paper.id ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-4 w-4" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
+
+                            {editingSchedulePaperId === paper.id && (
+                              <div className="mt-3 rounded-2xl border border-sky-200 bg-sky-50/50 p-3.5">
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                  <div>
+                                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                      Paper Mode
+                                    </label>
+                                    <div className="mt-1.5 flex gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditPaperMode("practice")}
+                                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                          editPaperMode === "practice"
+                                            ? "border-indigo-300 bg-indigo-600 text-white"
+                                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                        }`}
+                                      >
+                                        Practice
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditPaperMode("exam")}
+                                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                          editPaperMode === "exam"
+                                            ? "border-indigo-300 bg-indigo-600 text-white"
+                                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                        }`}
+                                      >
+                                        Exam
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                      Availability Window
+                                    </label>
+                                    <div className="mt-1.5 flex gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditScheduleMode("anytime")}
+                                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                          editScheduleMode === "anytime"
+                                            ? "border-sky-300 bg-sky-600 text-white"
+                                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                        }`}
+                                      >
+                                        Anytime
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditScheduleMode("scheduled")}
+                                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                          editScheduleMode === "scheduled"
+                                            ? "border-sky-300 bg-sky-600 text-white"
+                                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                        }`}
+                                      >
+                                        Scheduled
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {editScheduleMode === "scheduled" && (
+                                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                      <label className="block text-[11px] font-semibold text-slate-600">
+                                        Start Date &amp; Time
+                                      </label>
+                                      <input
+                                        type="datetime-local"
+                                        value={editStartAt}
+                                        onChange={(e) => setEditStartAt(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] font-semibold text-slate-600">
+                                        End Date &amp; Time (Optional)
+                                      </label>
+                                      <input
+                                        type="datetime-local"
+                                        value={editEndAt}
+                                        onChange={(e) => setEditEndAt(e.target.value)}
+                                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSchedulePaperId(null)}
+                                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingSchedulePaperId === paper.id}
+                                    onClick={() => void handleSavePaperSchedule(paper)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    {savingSchedulePaperId === paper.id && (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    )}
+                                    Save Schedule
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>

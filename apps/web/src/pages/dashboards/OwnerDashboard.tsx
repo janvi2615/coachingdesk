@@ -27,6 +27,7 @@ import {
   Loader2,
   Megaphone,
   MessageCircle,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   Plus,
@@ -182,6 +183,7 @@ export function OwnerDashboard({
   onRefreshSubscription,
 }: OwnerDashboardProps) {
   const [activeTab, setActiveTab] = useState<OwnerTab>("batches");
+  const [showMoreNav, setShowMoreNav] = useState<boolean>(false);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [showRenewalModal, setShowRenewalModal] = useState<boolean>(false);
 
@@ -1904,73 +1906,75 @@ export function OwnerDashboard({
           </div>
         )}
 
-        {/* Top Daily Actions */}
-        <section className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-xs">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-                <Zap className="h-4 w-4" />
+        {/* Top Daily Actions (shown only on Home/Batches overview tab) */}
+        {activeTab === "batches" && (
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-xs">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                  <Zap className="h-4 w-4" />
+                </div>
+                <h2 className="text-sm font-extrabold text-[#0F172A] tracking-tight sm:text-base">
+                  Top Daily Actions
+                </h2>
               </div>
-              <h2 className="text-sm font-extrabold text-[#0F172A] tracking-tight sm:text-base">
-                Top Daily Actions
-              </h2>
+              <span className="text-xs font-semibold text-slate-500">Quick 1-Tap Shortcuts</span>
             </div>
-            <span className="text-xs font-semibold text-slate-500">Quick 1-Tap Shortcuts</span>
-          </div>
-          <div className="grid grid-cols-3 gap-2 sm:gap-4">
-            <button
-              type="button"
-              aria-label="Quick Mark Attendance"
-              onClick={() => {
-                if (onSwitchToTeacherView) {
-                  onSwitchToTeacherView();
-                } else if (batches.length > 0) {
-                  openBatchDetail(batches[0]);
-                  setDetailTab("attendance");
-                }
-              }}
-              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2.5 sm:p-4 text-center transition hover:bg-indigo-100/70 hover:border-indigo-300 active:scale-[0.98]"
-            >
-              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200 transition group-hover:scale-105">
-                <ClipboardCheck className="h-5 w-5 sm:h-6 sm:w-6" />
-              </div>
-              <div>
-                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Mark Attendance</span>
-                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">10-sec daily roll call</span>
-              </div>
-            </button>
+            <div className="grid grid-cols-3 gap-2 sm:gap-4">
+              <button
+                type="button"
+                aria-label="Quick Mark Attendance"
+                onClick={() => {
+                  if (onSwitchToTeacherView) {
+                    onSwitchToTeacherView();
+                  } else if (batches.length > 0) {
+                    openBatchDetail(batches[0]);
+                    setDetailTab("attendance");
+                  }
+                }}
+                className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2.5 sm:p-4 text-center transition hover:bg-indigo-100/70 hover:border-indigo-300 active:scale-[0.98]"
+              >
+                <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200 transition group-hover:scale-105">
+                  <ClipboardCheck className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div>
+                  <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Mark Attendance</span>
+                  <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">10-sec daily roll call</span>
+                </div>
+              </button>
 
-            <button
-              type="button"
-              aria-label="Quick Collect Fee"
-              onClick={openSingleFeeForm}
-              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 sm:p-4 text-center transition hover:bg-emerald-100/70 hover:border-emerald-300 active:scale-[0.98]"
-            >
-              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200 transition group-hover:scale-105">
-                <IndianRupee className="h-5 w-5 sm:h-6 sm:w-6" />
-              </div>
-              <div>
-                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Collect Fee</span>
-                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Instant PDF receipt &amp; UPI</span>
-              </div>
-            </button>
+              <button
+                type="button"
+                aria-label="Quick Collect Fee"
+                onClick={openSingleFeeForm}
+                className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 sm:p-4 text-center transition hover:bg-emerald-100/70 hover:border-emerald-300 active:scale-[0.98]"
+              >
+                <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200 transition group-hover:scale-105">
+                  <IndianRupee className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div>
+                  <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">Collect Fee</span>
+                  <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Instant PDF receipt &amp; UPI</span>
+                </div>
+              </button>
 
-            <button
-              type="button"
-              aria-label="New Admission Entry"
-              onClick={() => openStudentModal()}
-              className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-sky-100 bg-sky-50/50 p-2.5 sm:p-4 text-center transition hover:bg-sky-100/70 hover:border-sky-300 active:scale-[0.98]"
-            >
-              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-sky-600 text-white shadow-sm shadow-sky-200 transition group-hover:scale-105">
-                <UserPlus className="h-5 w-5 sm:h-6 sm:w-6" />
-              </div>
-              <div>
-                <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">New Admission</span>
-                <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Fast admission entry</span>
-              </div>
-            </button>
-          </div>
-        </section>
+              <button
+                type="button"
+                aria-label="New Admission Entry"
+                onClick={() => openStudentModal()}
+                className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-sky-100 bg-sky-50/50 p-2.5 sm:p-4 text-center transition hover:bg-sky-100/70 hover:border-sky-300 active:scale-[0.98]"
+              >
+                <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-sky-600 text-white shadow-sm shadow-sky-200 transition group-hover:scale-105">
+                  <UserPlus className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div>
+                  <span className="block text-xs sm:text-sm font-bold text-[#0F172A]">New Admission</span>
+                  <span className="hidden sm:block text-[11px] text-slate-500 mt-0.5">Fast admission entry</span>
+                </div>
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Overview KPIs (shown only on Home/Batches screen) */}
         {activeTab === "batches" && (
@@ -2001,25 +2005,29 @@ export function OwnerDashboard({
         {/* Workspace Card + Responsive Bottom/Top Tabs */}
         <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:border-b md:border-slate-100 md:pb-4">
-            {/* Sticky bottom navigation on mobile (< 768px), pill tabs on desktop (>= 768px) */}
+            {/* Sticky bottom navigation on mobile (< 768px): 4 primary tabs + More; full pill tabs on desktop (>= 768px) */}
             <div
               role="tablist"
               aria-label="Owner sections"
-              className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200/90 bg-white/95 px-1 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] backdrop-blur md:static md:z-auto md:flex md:flex-wrap md:justify-start md:gap-2 md:border-0 md:bg-transparent md:p-0 md:shadow-none"
+              className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center gap-1 border-t border-slate-200/90 bg-white/95 px-1.5 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] backdrop-blur md:static md:z-auto md:flex md:flex-wrap md:justify-start md:gap-2 md:border-0 md:bg-transparent md:p-0 md:shadow-none"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "batches"}
-                onClick={() => setActiveTab("batches")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                onClick={() => {
+                  setActiveTab("batches");
+                  setShowMoreNav(false);
+                }}
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "batches"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
                     : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
                 }`}
               >
                 <BookOpen className="h-4 w-4 shrink-0" />
-                <span className="truncate">Batches ({batches.length})</span>
+                <span className="truncate md:hidden">Batches</span>
+                <span className="hidden truncate md:inline">Batches ({batches.length})</span>
               </button>
 
               <button
@@ -2029,15 +2037,17 @@ export function OwnerDashboard({
                 onClick={() => {
                   setActiveTab("students");
                   setSelectedStudentFolderId(null);
+                  setShowMoreNav(false);
                 }}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "students"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
                     : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
                 }`}
               >
                 <Users className="h-4 w-4 shrink-0" />
-                <span className="truncate">Students ({students.length})</span>
+                <span className="truncate md:hidden">Students</span>
+                <span className="hidden truncate md:inline">Students ({students.length})</span>
               </button>
 
               <button
@@ -2047,8 +2057,9 @@ export function OwnerDashboard({
                 onClick={() => {
                   setActiveTab("fees");
                   setSelectedFeeFolderId(null);
+                  setShowMoreNav(false);
                 }}
-                className={`relative flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "fees"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
                     : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
@@ -2058,7 +2069,7 @@ export function OwnerDashboard({
                 <span className="truncate">Fees &amp; UPI</span>
                 {feeSummary.pending_count + feeSummary.verification_pending_count > 0 && (
                   <span
-                    className={`absolute top-1 right-2 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold md:static md:text-[10px] ${
+                    className={`absolute top-1 right-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold md:static md:text-[10px] ${
                       activeTab === "fees"
                         ? "bg-indigo-600 text-white md:bg-white/20"
                         : "bg-amber-100 text-amber-800"
@@ -2074,10 +2085,10 @@ export function OwnerDashboard({
                 role="tab"
                 aria-selected={activeTab === "staff"}
                 onClick={() => setActiveTab("staff")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
                   activeTab === "staff"
-                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
-                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                 }`}
               >
                 <UserCheck className="h-4 w-4 shrink-0" />
@@ -2088,15 +2099,19 @@ export function OwnerDashboard({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "tests"}
-                onClick={() => setActiveTab("tests")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                onClick={() => {
+                  setActiveTab("tests");
+                  setShowMoreNav(false);
+                }}
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "tests"
                     ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
                     : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
                 }`}
               >
                 <Award className="h-4 w-4 shrink-0" />
-                <span className="truncate">Tests &amp; Marks</span>
+                <span className="truncate md:hidden">Tests</span>
+                <span className="hidden truncate md:inline">Tests &amp; Marks</span>
               </button>
 
               <button
@@ -2104,10 +2119,10 @@ export function OwnerDashboard({
                 role="tab"
                 aria-selected={activeTab === "notices"}
                 onClick={() => setActiveTab("notices")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
                   activeTab === "notices"
-                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
-                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                 }`}
               >
                 <Megaphone className="h-4 w-4 shrink-0" />
@@ -2119,10 +2134,10 @@ export function OwnerDashboard({
                 role="tab"
                 aria-selected={activeTab === "history"}
                 onClick={() => setActiveTab("history")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
                   activeTab === "history"
-                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
-                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                 }`}
               >
                 <History className="h-4 w-4 shrink-0" />
@@ -2134,16 +2149,125 @@ export function OwnerDashboard({
                 role="tab"
                 aria-selected={activeTab === "billing"}
                 onClick={() => setActiveTab("billing")}
-                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
                   activeTab === "billing"
-                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
-                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                 }`}
               >
                 <CreditCard className="h-4 w-4 shrink-0" />
                 <span className="truncate">Plan &amp; Billing</span>
               </button>
+
+              {/* Mobile-only 5th tab: More Drawer */}
+              <button
+                type="button"
+                aria-expanded={showMoreNav}
+                aria-label="More sections"
+                onClick={() => setShowMoreNav((prev) => !prev)}
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:hidden ${
+                  showMoreNav || ["staff", "notices", "history", "billing"].includes(activeTab)
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <MoreHorizontal className="h-4 w-4 shrink-0" />
+                <span className="truncate">More</span>
+              </button>
             </div>
+
+            {/* Mobile "More" Bottom Sheet Drawer */}
+            {showMoreNav && (
+              <div
+                className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-[1px] md:hidden"
+                onClick={() => setShowMoreNav(false)}
+              >
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="More owner sections"
+                  className="w-full rounded-t-3xl border-t border-slate-200 bg-white px-4 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-extrabold text-[#0F172A]">More Sections</h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreNav(false)}
+                      aria-label="Close more menu"
+                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("staff");
+                        setShowMoreNav(false);
+                      }}
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                        activeTab === "staff"
+                          ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <UserCheck className="h-4 w-4 shrink-0" />
+                      <span>Staff ({staff.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("notices");
+                        setShowMoreNav(false);
+                      }}
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                        activeTab === "notices"
+                          ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <Megaphone className="h-4 w-4 shrink-0" />
+                      <span>Notices ({notices.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("history");
+                        setShowMoreNav(false);
+                      }}
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                        activeTab === "history"
+                          ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <History className="h-4 w-4 shrink-0" />
+                      <span>Academic History</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("billing");
+                        setShowMoreNav(false);
+                      }}
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                        activeTab === "billing"
+                          ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                          : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <CreditCard className="h-4 w-4 shrink-0" />
+                      <span>Plan &amp; Billing</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {loading ? (

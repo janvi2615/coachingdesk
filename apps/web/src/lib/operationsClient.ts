@@ -74,6 +74,7 @@ import {
   apiSubmitPublicFeeProof,
   apiSubmitStudentFeeProof,
   apiToggleAiPaperAnswerKey,
+  apiUpdateAiPaperSchedule,
   apiUpdateFeeStatus,
   apiUpdateStaff,
   apiUpdateStudent,
@@ -480,6 +481,25 @@ export async function releaseAiPaperAnswerKey(
     session.instituteId,
     paperId,
     released,
+    Boolean(session.teacherMode),
+  );
+  return res.paper;
+}
+
+export async function updateAiPaperSchedule(
+  session: OperationsSession,
+  paperId: string,
+  payload: {
+    paper_mode?: "practice" | "exam";
+    scheduled_start_at: string | null;
+    scheduled_end_at: string | null;
+  },
+): Promise<PublishedPaperItem> {
+  const res = await apiUpdateAiPaperSchedule(
+    requireToken(session),
+    session.instituteId,
+    paperId,
+    payload,
     Boolean(session.teacherMode),
   );
   return res.paper;

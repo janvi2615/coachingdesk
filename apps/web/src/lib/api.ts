@@ -619,6 +619,26 @@ export function apiToggleAiPaperAnswerKey(
   });
 }
 
+export function apiUpdateAiPaperSchedule(
+  accessToken: string,
+  instituteId: string,
+  paperId: string,
+  payload: {
+    paper_mode?: "practice" | "exam";
+    scheduled_start_at: string | null;
+    scheduled_end_at: string | null;
+  },
+  teacherMode = false,
+) {
+  return requestJson<{ paper: PublishedPaperItem }>(`/v1/ai-papers/${paperId}/schedule`, {
+    method: "PATCH",
+    accessToken,
+    instituteId,
+    teacherMode,
+    body: payload,
+  });
+}
+
 export function apiDeleteAiPaper(
   accessToken: string,
   instituteId: string,

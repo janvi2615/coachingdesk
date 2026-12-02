@@ -15,6 +15,7 @@ from coachingdesk.db.stage4_repo import (
     delete_ai_paper,
     list_batch_ai_papers,
     set_ai_paper_answer_key_released,
+    update_ai_paper_schedule,
 )
 from coachingdesk.services.ai_papers import (
     AiPaperGenerationError,
@@ -115,6 +116,24 @@ class PublishedPaperItem(BaseModel):
 
 class ReleaseAnswerKeyRequest(BaseModel):
     released: bool = True
+
+
+class UpdatePaperScheduleRequest(BaseModel):
+    paper_mode: Literal["practice", "exam"] | None = None
+    scheduled_start_at: datetime | None = None
+    scheduled_end_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_schedule_window(self) -> "UpdatePaperScheduleRequest":
+        if self.scheduled_end_at is not None and self.scheduled_start_at is None:
+            raise ValueError("scheduled_start_at is required when scheduled_end_at is provided.")
+        if (
+            self.scheduled_start_at is not None
+            and self.scheduled_end_at is not None
+            and self.scheduled_end_at <= self.scheduled_start_at
+        ):
+            raise ValueError("scheduled_end_at must be after scheduled_start_at.")
+        return self
 
 
 class BatchPapersResponse(BaseModel):
@@ -292,6 +311,36 @@ async def toggle_ai_paper_answer_key(
             institute_id=ctx.institute_id,
             paper_id=paper_id,
             released=payload.released,
+            **kwargs,  # type: ignore[arg-type]
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return PublishPaperResponse(paper=_to_published_item(record))
+
+
+@router.patch("/ai-papers/{paper_id}/schedule", response_model=PublishPaperResponse)
+async def edit_ai_paper_schedule(
+    paper_id: UUID,
+    payload: UpdatePaperScheduleRequest,
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("owner", "admin", "faculty")),
+    ],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PublishPaperResponse:
+    """Update the mode or schedule window of an already-published AI practice paper."""
+    teacher_uid = ctx.teacher_filter_user_id
+    kwargs: dict[str, object] = {}
+    if teacher_uid is not None:
+        kwargs["teacher_user_id"] = teacher_uid
+    try:
+        record = await update_ai_paper_schedule(
+            session,
+            institute_id=ctx.institute_id,
+            paper_id=paper_id,
+            paper_mode=payload.paper_mode,
+            scheduled_start_at=payload.scheduled_start_at,
+            scheduled_end_at=payload.scheduled_end_at,
             **kwargs,  # type: ignore[arg-type]
         )
     except NotFoundError as exc:

@@ -931,6 +931,47 @@ async def set_ai_paper_answer_key_released(
     return _to_paper_record(paper)
 
 
+async def update_ai_paper_schedule(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    paper_id: UUID,
+    paper_mode: str | None = None,
+    scheduled_start_at: datetime | None = None,
+    scheduled_end_at: datetime | None = None,
+    teacher_user_id: UUID | None = None,
+) -> AiPracticePaperRecord:
+    """Update mode and schedule window for an already-published AI practice paper."""
+    paper = (
+        await session.execute(
+            select(AiPracticePaper).where(
+                AiPracticePaper.id == paper_id,
+                AiPracticePaper.institute_id == institute_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if paper is None:
+        raise NotFoundError("Practice paper not found")
+
+    if teacher_user_id is not None:
+        batch_stmt = select(Batch.id).where(
+            Batch.id == paper.batch_id,
+            Batch.institute_id == institute_id,
+            Batch.is_active.is_(True),
+            Batch.teacher_user_id == teacher_user_id,
+        )
+        if (await session.execute(batch_stmt)).scalar_one_or_none() is None:
+            raise NotFoundError("Batch not found")
+
+    if paper_mode is not None:
+        paper.paper_mode = paper_mode
+    paper.scheduled_start_at = scheduled_start_at
+    paper.scheduled_end_at = scheduled_end_at
+    paper.updated_at = datetime.now(UTC)
+    await session.flush()
+    return _to_paper_record(paper)
+
+
 async def delete_ai_paper(
     session: AsyncSession,
     *,
