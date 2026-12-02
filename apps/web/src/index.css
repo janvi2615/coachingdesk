@@ -25,3 +25,34 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body[data-print-target="exam"] > #root,
+  body[data-print-target="receipt"] > #root {
+    display: none !important;
+  }
+
+  body[data-print-target="exam"] > .cd-print-exam-sheet {
+    display: block !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body[data-print-target="receipt"] > .cd-print-receipt-backdrop {
+    position: static !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+
+  body[data-print-target="receipt"] .cd-print-receipt-card {
+    margin: 0 auto !important;
+    max-width: 680px !important;
+    box-shadow: none !important;
+  }
+}

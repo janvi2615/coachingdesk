@@ -51,6 +51,11 @@ import {
   saveBatchAttendance,
   updateAiPaperSchedule,
 } from "../../lib/operationsClient";
+import { AbsentParentNotifyStrip } from "../../components/AbsentParentNotifyStrip";
+import {
+  PrintableExamPaperSheet,
+  type ExamPrintVersion,
+} from "../../components/PrintableExamPaperSheet";
 import { printPracticePaper } from "../../lib/printPaper";
 import { printSalarySlip } from "../../lib/printSalarySlip";
 import { uploadCoachingAsset } from "../../lib/storage";
@@ -180,6 +185,27 @@ export function TeacherDashboard({
   const [marksDraft, setMarksDraft] = useState<Record<string, string>>({});
   const [remarksDraft, setRemarksDraft] = useState<Record<string, string>>({});
   const [savingTest, setSavingTest] = useState<boolean>(false);
+  const [printExamTarget, setPrintExamTarget] = useState<{
+    paper: GeneratedPaperItem | PublishedPaperItem;
+    version: ExamPrintVersion;
+  } | null>(null);
+
+  function handlePrintExamPaper(
+    paper: GeneratedPaperItem | PublishedPaperItem,
+    version: ExamPrintVersion,
+  ) {
+    setPrintExamTarget({ paper, version });
+    setTimeout(() => {
+      document.body.setAttribute("data-print-target", "exam");
+      const cleanup = () => {
+        document.body.removeAttribute("data-print-target");
+        window.removeEventListener("afterprint", cleanup);
+      };
+      window.addEventListener("afterprint", cleanup);
+      window.print();
+      setTimeout(cleanup, 1000);
+    }, 60);
+  }
 
   // Notices state
   const [notices, setNotices] = useState<NoticeItem[]>([]);
@@ -1296,6 +1322,19 @@ export function TeacherDashboard({
                         ))}
                       </div>
 
+                      <AbsentParentNotifyStrip
+                        absentStudents={attendanceEntries
+                          .filter((e) => e.status === "absent")
+                          .map((e) => ({
+                            studentId: e.student_id,
+                            studentName: e.full_name,
+                            phone: e.parent_phone_e164 || e.phone_e164 || "",
+                          }))}
+                        date={attendanceDate}
+                        batchName={selectedBatch?.name ?? "Class"}
+                        instituteName={activeMembership.institute_name}
+                      />
+
                       {attendanceEntries.some((e) => e.status === "absent") && (
                         <div
                           aria-label="Notify All Absent Parents"
@@ -2006,6 +2045,22 @@ export function TeacherDashboard({
                         </div>
 
                         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                          <button
+                            type="button"
+                            onClick={() => handlePrintExamPaper(generatedDraft, "student")}
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800 sm:w-auto"
+                          >
+                            <Printer className="h-4 w-4" />
+                            Print Student Paper (PDF)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintExamPaper(generatedDraft, "teacher")}
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 sm:w-auto"
+                          >
+                            <FileText className="h-4 w-4" />
+                            Print Teacher Copy + Answer Key (PDF)
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -2842,6 +2897,12 @@ export function TeacherDashboard({
           </div>
         </div>
       )}
+
+      <PrintableExamPaperSheet
+        paper={printExamTarget?.paper ?? null}
+        instituteName={activeMembership.institute_name}
+        version={printExamTarget?.version ?? null}
+      />
     </div>
   );
 }

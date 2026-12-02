@@ -2,14 +2,35 @@
  * WhatsApp deep-link builders for absentee alerts and staff/student login invites.
  */
 
+export function sanitizeWhatsAppPhone(phone: string): string {
+  const digits = (phone ?? "").replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `91${digits}`;
+  }
+  if (digits.length > 10) {
+    return digits;
+  }
+  return "";
+}
+
 export function buildWhatsAppUrl(phoneE164: string, message: string): string {
-  const digits = phoneE164.replace(/\D/g, "");
+  const normalized = sanitizeWhatsAppPhone(phoneE164);
   const encoded = encodeURIComponent(message);
-  if (digits.length >= 10) {
-    const normalized = digits.length === 10 ? `91${digits}` : digits;
+  if (normalized) {
     return `https://wa.me/${normalized}?text=${encoded}`;
   }
   return `https://wa.me/?text=${encoded}`;
+}
+
+export function buildAbsentParentAlertMessage(params: {
+  studentName: string;
+  date: string;
+  batchName: string;
+  instituteName: string;
+}): string {
+  const inst = (params.instituteName ?? "").trim() || "CoachingDesk";
+  const batch = (params.batchName ?? "").trim() || "Class";
+  return `Namaste, ${params.studentName} is marked ABSENT today (${params.date}) in ${batch} at ${inst}. Please inform if on leave.`;
 }
 
 export function buildAbsenteeAlertMessage(params: {

@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from pywebpush import WebPushException, webpush
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +65,12 @@ def _send_single_webpush(
     vapid_subject: str,
 ) -> int | None:
     """Synchronously send one Web Push message. Returns HTTP status to delete if expired."""
+    try:
+        from pywebpush import WebPushException, webpush
+    except ImportError:
+        logger.warning("pywebpush is not installed; skipping Web Push delivery.")
+        return None
+
     try:
         webpush(
             subscription_info=subscription_info,

@@ -1,5 +1,6 @@
 """Async database engine, session factory, and Postgres RLS transaction context."""
 
+import logging
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -12,6 +13,8 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from coachingdesk.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -1836,30 +1839,40 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                         CHECK (status IN ('pending', 'partial', 'verification_pending', 'paid'));
                 END $$
                 """,
-                # Web Push Subscriptions table
-                """
-                CREATE TABLE IF NOT EXISTS push_subscriptions (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    institute_id UUID NOT NULL,
-                    user_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    endpoint TEXT NOT NULL UNIQUE,
-                    p256dh TEXT NOT NULL,
-                    auth TEXT NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-                """,
-                (
-                    "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_inst_role "
-                    "ON push_subscriptions (institute_id, role)"
-                ),
-                (
-                    "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user "
-                    "ON push_subscriptions (user_id)"
-                ),
             ]
             for sql in statements:
                 await session.execute(text(sql))
+
+    # Web Push Subscriptions table (isolated so DDL issues never block app startup)
+    push_statements = [
+        """
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            institute_id UUID NOT NULL,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            endpoint TEXT NOT NULL UNIQUE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_inst_role "
+            "ON push_subscriptions (institute_id, role)"
+        ),
+        (
+            "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user "
+            "ON push_subscriptions (user_id)"
+        ),
+    ]
+    try:
+        async with db_manager.session_factory() as push_session:
+            async with push_session.begin():
+                for sql in push_statements:
+                    await push_session.execute(text(sql))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not ensure push_subscriptions runtime schema: %s", exc)
 
 
 def create_database_manager(settings: Settings) -> DatabaseManager | None:

@@ -13,13 +13,14 @@ import {
   X,
 } from "lucide-react";
 
-import { printFeeReceipt } from "../lib/printReceipt";
+import { FeeReceiptModal } from "./FeeReceiptModal";
 import {
   buildFeePaymentUrl,
   buildFeeReceiptMessage,
   buildFeeReminderMessage,
   buildStudentFullDueSummaryMessage,
   buildWhatsAppUrl,
+  sanitizeWhatsAppPhone,
 } from "../lib/whatsapp";
 import type {
   BatchItem,
@@ -152,6 +153,7 @@ export function FeePassbookPanel({
   const [collectDiscount, setCollectDiscount] = useState("");
   const [collectMode, setCollectMode] = useState<PaymentMode>("cash");
   const [savingCollect, setSavingCollect] = useState(false);
+  const [receiptModalFee, setReceiptModalFee] = useState<StudentFeeItem | null>(null);
 
   const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
   const studentMap = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
@@ -469,33 +471,6 @@ export function FeePassbookPanel({
     } finally {
       setSavingQuickMonth(false);
     }
-  }
-
-  function handlePrintReceipt(fee: StudentFeeItem) {
-    const stuBatches = (studentMap.get(fee.student_id)?.batch_ids ?? [])
-      .map((id) => batchMap.get(id)?.name)
-      .filter((n): n is string => Boolean(n));
-    printFeeReceipt({
-      instituteName,
-      instituteAddress,
-      receiptNumber: fee.receipt_number || "PAID",
-      studentName: fee.student_name,
-      rollNumber: fee.roll_number,
-      batchOrClass:
-        (fee.batch_names && fee.batch_names.length > 0 ? fee.batch_names : stuBatches).join(
-          ", ",
-        ) || "",
-      feeLabel: fee.fee_label,
-      billingMonth: fee.billing_month,
-      amount: fee.amount,
-      paidAmount: getPaidAmount(fee),
-      discountAmount: getDiscountAmount(fee),
-      remainingDue: getRemainingDue(fee),
-      paymentMode: fee.payment_mode || "upi",
-      paidAt: fee.paid_at,
-      dueDate: fee.due_date,
-      utrNumber: fee.utr_number,
-    });
   }
 
   function buildWhatsAppReceiptLink(fee: StudentFeeItem): string {
@@ -972,15 +947,16 @@ export function FeePassbookPanel({
                           {isPartial ? "Collect Bal" : "Collect"}
                         </button>
                       )}
-                      {(isPaid || isPartial) && (
+                      {(isPaid || (isPartial && paidAmt > 0)) && (
                         <>
                           <button
                             type="button"
-                            onClick={() => handlePrintReceipt(f)}
-                            title="Print PDF Receipt"
-                            className="inline-flex items-center justify-center rounded-lg bg-slate-900 p-1.5 text-white hover:bg-slate-800"
+                            onClick={() => setReceiptModalFee(f)}
+                            title="Open Branded Receipt"
+                            className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
                           >
-                            <Printer className="h-3.5 w-3.5" />
+                            <Printer className="h-3 w-3" />
+                            Receipt
                           </button>
                           <a
                             href={buildWhatsAppReceiptLink(f)}
@@ -993,15 +969,16 @@ export function FeePassbookPanel({
                           </a>
                         </>
                       )}
-                      {!isPaid && (
+                      {!isPaid && Boolean(sanitizeWhatsAppPhone(f.parent_phone_e164 || f.phone_e164)) && (
                         <a
                           href={buildWhatsAppReminderLink(f)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Send Fee Reminder"
-                          className="inline-flex items-center justify-center rounded-lg bg-emerald-600 p-1.5 text-white hover:bg-emerald-700"
+                          title="Send WhatsApp Reminder"
+                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
                         >
-                          <MessageCircle className="h-3.5 w-3.5" />
+                          <MessageCircle className="h-3 w-3" />
+                          WhatsApp Reminder
                         </a>
                       )}
                       <button
@@ -1060,11 +1037,11 @@ export function FeePassbookPanel({
                           <>
                             <button
                               type="button"
-                              onClick={() => handlePrintReceipt(f)}
+                              onClick={() => setReceiptModalFee(f)}
                               className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
                             >
                               <Printer className="h-3.5 w-3.5" />
-                              PDF
+                              Receipt
                             </button>
                             <a
                               href={buildWhatsAppReceiptLink(f)}
@@ -1076,6 +1053,17 @@ export function FeePassbookPanel({
                               WhatsApp
                             </a>
                           </>
+                        )}
+                        {!isPaid && Boolean(sanitizeWhatsAppPhone(f.parent_phone_e164 || f.phone_e164)) && (
+                          <a
+                            href={buildWhatsAppReminderLink(f)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp Reminder
+                          </a>
                         )}
                         <button
                           type="button"
@@ -1708,6 +1696,20 @@ export function FeePassbookPanel({
           </form>
         </div>
       )}
+
+      <FeeReceiptModal
+        fee={receiptModalFee}
+        instituteName={instituteName}
+        instituteAddress={instituteAddress}
+        batchNames={
+          receiptModalFee
+            ? (studentMap.get(receiptModalFee.student_id)?.batch_ids ?? [])
+                .map((id) => batchMap.get(id)?.name)
+                .filter((n): n is string => Boolean(n))
+            : []
+        }
+        onClose={() => setReceiptModalFee(null)}
+      />
     </div>
   );
 }

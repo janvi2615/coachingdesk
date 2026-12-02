@@ -41,6 +41,7 @@ import {
   Zap,
 } from "lucide-react";
 
+import { AbsentParentNotifyStrip } from "../../components/AbsentParentNotifyStrip";
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { EnquiriesPanel } from "../../components/EnquiriesPanel";
 import { FeePassbookPanel } from "../../components/FeePassbookPanel";
@@ -4206,6 +4207,21 @@ export function OwnerDashboard({
                       })}
                     </div>
                   )}
+                  <AbsentParentNotifyStrip
+                    absentStudents={detailAttendance
+                      .filter((entry) => entry.status === "absent")
+                      .map((entry) => {
+                        const studentObj = studentMap.get(entry.student_id);
+                        return {
+                          studentId: entry.student_id,
+                          studentName: entry.full_name,
+                          phone: studentObj?.parent_phone_e164 || studentObj?.phone_e164 || "",
+                        };
+                      })}
+                    date={detailDate}
+                    batchName={detailBatch.name}
+                    instituteName={activeMembership.institute_name}
+                  />
                 </div>
               ) : loadingBatchDetail ? (
                 <p className="py-6 text-center text-xs text-slate-500">Loading test marks...</p>
