@@ -436,10 +436,7 @@ describe("CoachingDesk Web UI", () => {
     expect(await screen.findByText("November Tuition Fee")).toBeInTheDocument();
     expect(screen.getByLabelText("Dynamic UPI QR Code for ₹2500")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Copy UPI ID/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Pay via UPI App/i })).toHaveAttribute(
-      "href",
-      expect.stringContaining("upi://pay?pa=apex%40upi"),
-    );
+    expect(screen.queryByRole("link", { name: /Pay via UPI App/i })).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/12-Digit UTR/i), "432198765432");
     await user.click(screen.getByRole("button", { name: /Submit Payment Proof/i }));

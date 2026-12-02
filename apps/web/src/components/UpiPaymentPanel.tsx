@@ -10,7 +10,6 @@ import {
   QrCode,
   Receipt,
   UploadCloud,
-  Wallet,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
@@ -302,16 +301,6 @@ export function UpiPaymentPanel({
                     </>
                   )}
                 </button>
-              )}
-
-              {hasUpiId && (
-                <a
-                  href={upiUri}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
-                >
-                  <Wallet className="h-4 w-4" />
-                  Pay via UPI App
-                </a>
               )}
             </div>
           </div>
