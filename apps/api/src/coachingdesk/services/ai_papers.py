@@ -22,12 +22,13 @@ ItemQuestionType = SingleQuestionType
 DifficultyLevel = Literal["easy", "medium", "exam_level"]
 
 GEMINI_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
 )
 GEMINI_MODEL_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_API_URL = f"{GEMINI_MODEL_BASE_URL}/{GEMINI_MODELS[0]}:generateContent"
+_EXCLUDED_MODEL_TOKENS = ("embedding", "imagen", "veo", "tts", "audio")
 
 _PLACEHOLDER_PATTERNS = (
     re.compile(r"^option\s*[a-d1-4]$", re.IGNORECASE),
@@ -209,6 +210,54 @@ def _build_gemini_prompt(
     )
 
 
+def _gemini_model_rank(model_name: str) -> tuple[int, tuple[int, ...], int, int, str]:
+    lower = model_name.lower()
+    is_flash = 1 if "flash" in lower else 0
+    match = re.search(r"gemini-(\d+)(?:\.(\d+))?", lower)
+    if match:
+        version = (int(match.group(1)), int(match.group(2) or 0))
+    else:
+        version = (0, 0)
+    not_lite = 0 if "lite" in lower else 1
+    not_experimental = 0 if ("exp" in lower or "preview" in lower) else 1
+    return (is_flash, version, not_lite, not_experimental, lower)
+
+
+def _discover_live_gemini_models_sync(api_key: str) -> list[str]:
+    """Query Gemini v1beta/models and return eligible generateContent models sorted by preference."""
+    url = f"{GEMINI_MODEL_BASE_URL}?key={api_key}"
+    req = urllib.request.Request(
+        url,
+        headers={"x-goog-api-key": api_key},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
+        raw = resp.read().decode("utf-8")
+    payload = json.loads(raw)
+    models_raw = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models_raw, list):
+        return []
+
+    eligible: list[str] = []
+    for entry in models_raw:
+        if not isinstance(entry, dict):
+            continue
+        methods = entry.get("supportedGenerationMethods")
+        if not isinstance(methods, list) or "generateContent" not in methods:
+            continue
+        raw_name = str(entry.get("name", "")).strip()
+        model_id = raw_name[len("models/") :] if raw_name.startswith("models/") else raw_name
+        lower = model_id.lower()
+        if "gemini" not in lower:
+            continue
+        if any(token in lower for token in _EXCLUDED_MODEL_TOKENS):
+            continue
+        eligible.append(model_id)
+
+    eligible.sort(key=_gemini_model_rank, reverse=True)
+    return eligible
+
+
 def _call_gemini_sync(
     api_key: str,
     prompt: str,
@@ -227,7 +276,10 @@ def _call_gemini_sync(
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
@@ -386,8 +438,63 @@ async def generate_practice_paper(
             "Environment Variables (GEMINI_API_KEY / GOOGLE_API_KEY is missing or invalid)."
         )
 
+    first_error_detail: str | None = None
     last_error_detail = "Unknown Gemini API error"
     feedback: str | None = None
+
+    def _record_error(detail: str) -> None:
+        nonlocal first_error_detail, last_error_detail, feedback
+        if first_error_detail is None:
+            first_error_detail = detail
+        last_error_detail = detail
+        feedback = detail
+
+    async def _try_model(
+        model_name: str,
+        prompt: str,
+        attempt: int,
+    ) -> tuple[GeneratedPaper | None, bool]:
+        try:
+            raw = (
+                await asyncio.to_thread(_call_gemini_sync, api_key, prompt)
+                if model_name == GEMINI_MODELS[0]
+                else await asyncio.to_thread(_call_gemini_sync, api_key, prompt, model_name)
+            )
+            questions = _normalize_gemini_questions(
+                raw.get("questions"),
+                requested_type=question_type,
+                num_questions=num_questions,
+            )
+            title = str(raw.get("title", "")).strip() or f"{class_level} {subject}: {topic}"
+            return (
+                GeneratedPaper(
+                    title=title[:180],
+                    total_marks=sum(q.marks for q in questions),
+                    generator_source="gemini",
+                    questions=questions,
+                ),
+                False,
+            )
+        except urllib.error.HTTPError as exc:
+            err_detail = _extract_http_error_detail(exc)
+            _record_error(err_detail)
+            logger.warning(
+                "Gemini %s on model %s (attempt %d)",
+                err_detail,
+                model_name,
+                attempt + 1,
+            )
+            return None, exc.code == 404
+        except Exception as exc:
+            err_detail = str(exc) or exc.__class__.__name__
+            _record_error(err_detail)
+            logger.warning(
+                "Gemini attempt %d on %s failed: %s",
+                attempt + 1,
+                model_name,
+                err_detail,
+            )
+            return None, False
 
     for attempt in range(2):
         prompt = _build_gemini_prompt(
@@ -399,47 +506,44 @@ async def generate_practice_paper(
             difficulty=difficulty,
             validation_feedback=feedback,
         )
+        saw_404 = False
         for model_name in GEMINI_MODELS:
+            paper, is_404 = await _try_model(model_name, prompt, attempt)
+            if paper is not None:
+                return paper
+            if is_404:
+                saw_404 = True
+
+        if saw_404:
             try:
-                raw = (
-                    await asyncio.to_thread(_call_gemini_sync, api_key, prompt)
-                    if model_name == GEMINI_MODELS[0]
-                    else await asyncio.to_thread(_call_gemini_sync, api_key, prompt, model_name)
-                )
-                questions = _normalize_gemini_questions(
-                    raw.get("questions"),
-                    requested_type=question_type,
-                    num_questions=num_questions,
-                )
-                title = str(raw.get("title", "")).strip() or f"{class_level} {subject}: {topic}"
-                return GeneratedPaper(
-                    title=title[:180],
-                    total_marks=sum(q.marks for q in questions),
-                    generator_source="gemini",
-                    questions=questions,
+                discovered_models = await asyncio.to_thread(
+                    _discover_live_gemini_models_sync,
+                    api_key,
                 )
             except urllib.error.HTTPError as exc:
-                last_error_detail = _extract_http_error_detail(exc)
-                logger.warning(
-                    "Gemini %s on model %s (attempt %d)",
-                    last_error_detail,
-                    model_name,
-                    attempt + 1,
-                )
-                feedback = last_error_detail
-                continue
+                err_detail = f"model discovery {_extract_http_error_detail(exc)}"
+                _record_error(err_detail)
+                logger.warning("Gemini %s (attempt %d)", err_detail, attempt + 1)
+                discovered_models = []
             except Exception as exc:
-                last_error_detail = str(exc) or exc.__class__.__name__
-                feedback = last_error_detail
-                logger.warning(
-                    "Gemini attempt %d on %s failed: %s",
-                    attempt + 1,
-                    model_name,
-                    last_error_detail,
-                )
-                continue
+                err_detail = f"model discovery failed: {str(exc) or exc.__class__.__name__}"
+                _record_error(err_detail)
+                logger.warning("Gemini %s (attempt %d)", err_detail, attempt + 1)
+                discovered_models = []
+
+            for live_model in discovered_models:
+                if live_model in GEMINI_MODELS:
+                    continue
+                paper, _ = await _try_model(live_model, prompt, attempt)
+                if paper is not None:
+                    return paper
+
+    if first_error_detail and first_error_detail != last_error_detail:
+        error_summary = f"first error: {first_error_detail}; last error: {last_error_detail}"
+    else:
+        error_summary = last_error_detail
 
     raise AiPaperGenerationError(
         "Live AI service unavailable: please verify GEMINI_API_KEY in Render "
-        f"Environment Variables ({last_error_detail})"
+        f"Environment Variables ({error_summary})"
     )
