@@ -247,13 +247,26 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     await waitFor(() => {
       expect(screen.getByText("merchant@okaxis")).toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: /Copy/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open UPI App/i })).toHaveAttribute(
-      "href",
-      "upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR",
-    );
+    expect(screen.queryByRole("link", { name: /Open UPI App/i })).not.toBeInTheDocument();
+    expect(document.querySelector("canvas")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download QR/i })).toBeInTheDocument();
 
-    const submitBtn = screen.getByRole("button", { name: /Submit Payment for Verification/i });
+    const copyBtn = screen.getByRole("button", { name: /Copy UPI ID/i });
+    expect(copyBtn).toBeInTheDocument();
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    await user.click(copyBtn);
+    expect(writeTextMock).toHaveBeenCalledWith("merchant@okaxis");
+    expect(screen.getByText("Copied!")).toBeInTheDocument();
+
+    expect(screen.getByText(/Scan QR or Copy UPI ID/i)).toBeInTheDocument();
+    expect(screen.getByText(/Copy the 12-digit UTR \/ Ref ID from payment history/i)).toBeInTheDocument();
+    expect(screen.getByText(/Paste the 12-digit UTR below and click/i)).toBeInTheDocument();
+
+    const submitBtn = screen.getByRole("button", { name: /Confirm & Unlock/i });
     expect(submitBtn).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText(/432198765432/i), "432198765432");

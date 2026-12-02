@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertTriangle,
   Check,
@@ -6,7 +6,7 @@ import {
   Clock,
   Copy,
   CreditCard,
-  ExternalLink,
+  Download,
   ImagePlus,
   Loader2,
   Lock,
@@ -15,7 +15,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { QRCodeCanvas } from "qrcode.react";
 
 import { getPublicEnv } from "../lib/env";
 import { uploadCoachingAsset } from "../lib/storage";
@@ -106,6 +106,7 @@ export function OwnerPaywallScreen({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const qrContainerRef = useRef<HTMLDivElement | null>(null);
 
   const monthlyPrice = subscription.monthly_price_inr || 499;
   const yearlyPrice = subscription.yearly_price_inr || 4999;
@@ -219,12 +220,38 @@ export function OwnerPaywallScreen({
 
   async function handleCopyUpi(upiId: string) {
     try {
-      await navigator.clipboard.writeText(upiId);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(upiId);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = upiId;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 2000);
     } catch {
       // Ignore clipboard write errors
     }
+  }
+
+  function handleDownloadQr() {
+    const canvas = qrContainerRef.current?.querySelector("canvas");
+    if (!canvas || !upiCheckout) {
+      return;
+    }
+    const dataUrl = canvas.toDataURL("image/png");
+    const link = document.createElement("a");
+    link.href = dataUrl;
+    link.download = `coachingdesk-upi-qr-${upiCheckout.amount_inr}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   }
 
   async function handleProofImageChange(event: ChangeEvent<HTMLInputElement>) {
@@ -498,46 +525,91 @@ export function OwnerPaywallScreen({
                   </p>
                 </div>
 
-                <div className="mt-4 flex flex-col items-center gap-4 sm:flex-row sm:items-start">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
-                    <QRCodeSVG value={upiCheckout.upi_link} size={160} />
+                <div className="mt-4 flex flex-col items-center gap-5 sm:flex-row sm:items-start">
+                  <div className="flex flex-col items-center gap-2.5">
+                    <div
+                      ref={qrContainerRef}
+                      className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs"
+                    >
+                      <QRCodeCanvas
+                        value={upiCheckout.upi_link}
+                        size={220}
+                        includeMargin
+                        bgColor="#FFFFFF"
+                        fgColor="#0F172A"
+                        level="M"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadQr}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-100"
+                    >
+                      <Download className="h-3.5 w-3.5 text-sky-600" />
+                      Download QR
+                    </button>
                   </div>
-                  <div className="flex-1 space-y-2.5 text-xs text-slate-700">
-                    <p>
-                      Scan this QR code or pay{" "}
-                      <strong>₹{upiCheckout.amount_inr.toLocaleString("en-IN")}</strong> to UPI ID:
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F172A]">
-                        {upiCheckout.upi_id}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyUpi(upiCheckout.upi_id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
-                      >
-                        {copiedUpi ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-600" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" />
-                            Copy
-                          </>
-                        )}
-                      </button>
+
+                  <div className="w-full flex-1 space-y-3 text-xs text-slate-700">
+                    <div className="rounded-xl border border-slate-200 bg-white p-3">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Payable UPI ID
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <code className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-[#0F172A]">
+                          {upiCheckout.upi_id}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyUpi(upiCheckout.upi_id)}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                            copiedUpi
+                              ? "border border-emerald-300 bg-emerald-100 text-emerald-800"
+                              : "bg-sky-600 text-white hover:bg-sky-700"
+                          }`}
+                        >
+                          {copiedUpi ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                              Copied!
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              Copy UPI ID
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <a
-                        href={upiCheckout.upi_link}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-700"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Open UPI App
-                      </a>
-                    </div>
+
+                    <ol className="space-y-2 rounded-xl border border-sky-100 bg-sky-50/70 p-3 text-xs text-slate-700">
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-600 text-[11px] font-bold text-white">
+                          1
+                        </span>
+                        <span>
+                          Scan QR or Copy UPI ID &amp; pay{" "}
+                          <strong>₹{upiCheckout.amount_inr.toLocaleString("en-IN")}</strong> in
+                          PhonePe/GPay/Paytm
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-600 text-[11px] font-bold text-white">
+                          2
+                        </span>
+                        <span>Copy the 12-digit UTR / Ref ID from payment history</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-600 text-[11px] font-bold text-white">
+                          3
+                        </span>
+                        <span>
+                          Paste the 12-digit UTR below and click{" "}
+                          <strong>&ldquo;Confirm &amp; Unlock&rdquo;</strong>
+                        </span>
+                      </li>
+                    </ol>
                   </div>
                 </div>
 
@@ -608,7 +680,7 @@ export function OwnerPaywallScreen({
                       ) : (
                         <ShieldCheck className="h-4 w-4" />
                       )}
-                      Submit Payment for Verification
+                      Confirm &amp; Unlock
                     </button>
                   </div>
                 </div>
