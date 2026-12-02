@@ -21,10 +21,8 @@ ItemQuestionType = SingleQuestionType
 DifficultyLevel = Literal["easy", "medium", "exam_level"]
 
 GEMINI_MODELS = (
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-3.8-flash",
-    "gemini-flash-latest",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 )
 GEMINI_MODEL_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_API_URL = f"{GEMINI_MODEL_BASE_URL}/{GEMINI_MODELS[0]}:generateContent"
@@ -240,7 +238,7 @@ def _call_gemini_sync(
             "systemInstruction": {
                 "parts": [{"text": _build_system_instruction()}],
             },
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.2,
                 "responseMimeType": "application/json",
@@ -674,66 +672,69 @@ async def generate_practice_paper(
     last_error: Exception | None = None
     feedback: str | None = None
 
-    for attempt in range(2):
-        prompt = _build_gemini_prompt(
-            class_level=class_level,
-            subject=subject,
-            topic=topic,
-            num_questions=num_questions,
-            question_type=question_type,
-            difficulty=difficulty,
-            validation_feedback=feedback,
-        )
-        for model_name in GEMINI_MODELS:
-            try:
-                raw = (
-                    await asyncio.to_thread(_call_gemini_sync, api_key, prompt)
-                    if model_name == GEMINI_MODELS[0]
-                    else await asyncio.to_thread(_call_gemini_sync, api_key, prompt, model_name)
-                )
-                questions = _normalize_gemini_questions(
-                    raw.get("questions"),
-                    requested_type=question_type,
-                    num_questions=num_questions,
-                )
-                title = str(raw.get("title", "")).strip() or f"{class_level} {subject}: {topic}"
-                return GeneratedPaper(
-                    title=title[:180],
-                    total_marks=sum(q.marks for q in questions),
-                    generator_source="gemini",
-                    questions=questions,
-                )
-            except urllib.error.HTTPError as exc:
-                last_error = exc
-                logger.warning(
-                    "Gemini HTTP %s on model %s (attempt %d)",
-                    exc.code,
-                    model_name,
-                    attempt + 1,
-                )
-                if exc.code in (404, 429, 500, 502, 503, 504):
+    try:
+        for attempt in range(2):
+            prompt = _build_gemini_prompt(
+                class_level=class_level,
+                subject=subject,
+                topic=topic,
+                num_questions=num_questions,
+                question_type=question_type,
+                difficulty=difficulty,
+                validation_feedback=feedback,
+            )
+            for model_name in GEMINI_MODELS:
+                try:
+                    raw = (
+                        await asyncio.to_thread(_call_gemini_sync, api_key, prompt)
+                        if model_name == GEMINI_MODELS[0]
+                        else await asyncio.to_thread(_call_gemini_sync, api_key, prompt, model_name)
+                    )
+                    questions = _normalize_gemini_questions(
+                        raw.get("questions"),
+                        requested_type=question_type,
+                        num_questions=num_questions,
+                    )
+                    title = str(raw.get("title", "")).strip() or f"{class_level} {subject}: {topic}"
+                    return GeneratedPaper(
+                        title=title[:180],
+                        total_marks=sum(q.marks for q in questions),
+                        generator_source="gemini",
+                        questions=questions,
+                    )
+                except urllib.error.HTTPError as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Gemini HTTP %s on model %s (attempt %d)",
+                        exc.code,
+                        model_name,
+                        attempt + 1,
+                    )
+                    feedback = f"HTTP {exc.code}"
                     continue
-                feedback = f"HTTP {exc.code}"
-                break
-            except (
-                urllib.error.URLError,
-                TimeoutError,
-                ValueError,
-                KeyError,
-                IndexError,
-                json.JSONDecodeError,
-            ) as exc:
-                last_error = exc
-                feedback = str(exc)
-                logger.warning(
-                    "Gemini attempt %d on %s failed: %s",
-                    attempt + 1,
-                    model_name,
-                    exc,
-                )
-                break
+                except Exception as exc:
+                    last_error = exc
+                    feedback = str(exc)
+                    logger.warning(
+                        "Gemini attempt %d on %s failed: %s",
+                        attempt + 1,
+                        model_name,
+                        exc,
+                    )
+                    continue
+    except Exception as exc:
+        last_error = exc
+        logger.warning("Gemini paper generation failed unexpectedly: %s", exc)
 
-    raise AiPaperGenerationError(
-        f"AI question generation failed ({last_error}). "
-        "Please try again in a few seconds."
+    logger.warning(
+        "Falling back to smart template paper after Gemini failure (%s)",
+        last_error,
+    )
+    return build_smart_template_paper(
+        class_level=class_level,
+        subject=subject,
+        topic=topic,
+        num_questions=num_questions,
+        question_type=question_type,
+        difficulty=difficulty,
     )

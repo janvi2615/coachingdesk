@@ -244,6 +244,9 @@ async def fetch_my_staff_payroll(
             institute_id=ctx.institute_id,
             user_id=ctx.user.user_id,
             payroll_month=target_month,
+            user_email=ctx.user.email,
+            user_phone=ctx.user.phone,
+            user_full_name=ctx.user.full_name,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

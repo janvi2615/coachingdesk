@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.db.models import (
@@ -15,6 +15,7 @@ from coachingdesk.db.models import (
     InstituteMembership,
     StaffAttendanceRecord,
     StaffCompensationProfile,
+    StaffInvite,
     StaffPayrollRecord,
 )
 from coachingdesk.db.operations_repo import (
@@ -432,12 +433,24 @@ async def get_monthly_payroll_ledger(
     ]
 
 
+def _safe_normalize_phone(raw_phone: str | None) -> str | None:
+    if not raw_phone or not raw_phone.strip():
+        return None
+    try:
+        return normalize_phone_e164(raw_phone)
+    except Exception:
+        return raw_phone.strip()
+
+
 async def get_my_staff_payroll(
     session: AsyncSession,
     *,
     institute_id: UUID,
     user_id: UUID,
     payroll_month: str,
+    user_email: str | None = None,
+    user_phone: str | None = None,
+    user_full_name: str | None = None,
 ) -> StaffPayrollRow:
     """Return ONLY the authenticated non-owner staff member's own monthly payroll row."""
     start_date, end_date, days_in_month = _parse_month_bounds(payroll_month)
@@ -452,26 +465,98 @@ async def get_my_staff_payroll(
     if member is None:
         raise NotFoundError("Staff profile not found for this institute")
 
-    comp_stmt = select(StaffCompensationProfile).where(
-        StaffCompensationProfile.institute_id == institute_id,
-        StaffCompensationProfile.staff_id == member.id,
-    )
-    comp = (await session.execute(comp_stmt)).scalar_one_or_none()
+    candidate_ids: set[UUID] = {user_id, member.id, member.user_id}
 
-    att_stmt = select(StaffAttendanceRecord).where(
-        StaffAttendanceRecord.institute_id == institute_id,
-        StaffAttendanceRecord.staff_id == member.id,
-        StaffAttendanceRecord.attendance_date >= start_date,
-        StaffAttendanceRecord.attendance_date <= end_date,
-    )
-    member_att = list((await session.execute(att_stmt)).scalars().all())
+    emails = {
+        e.strip().lower()
+        for e in (user_email, member.email)
+        if e and e.strip()
+    }
+    phones = {
+        p
+        for p in (
+            _safe_normalize_phone(user_phone),
+            _safe_normalize_phone(getattr(member, "phone_e164", "")),
+        )
+        if p
+    }
+    names = {
+        n.strip().lower()
+        for n in (user_full_name, member.display_name)
+        if n and n.strip()
+    }
 
-    pay_stmt = select(StaffPayrollRecord).where(
-        StaffPayrollRecord.institute_id == institute_id,
-        StaffPayrollRecord.staff_id == member.id,
-        StaffPayrollRecord.payroll_month == payroll_month,
+    membership_clauses = [InstituteMembership.user_id == user_id]
+    if emails:
+        membership_clauses.append(func.lower(InstituteMembership.email).in_(emails))
+    if phones:
+        membership_clauses.append(InstituteMembership.phone_e164.in_(phones))
+    if names:
+        membership_clauses.append(func.lower(InstituteMembership.display_name).in_(names))
+
+    matched_members_stmt = select(InstituteMembership).where(
+        InstituteMembership.institute_id == institute_id,
+        InstituteMembership.role != "owner",
+        or_(*membership_clauses),
     )
-    pay_rec = (await session.execute(pay_stmt)).scalar_one_or_none()
+    for m in (await session.execute(matched_members_stmt)).scalars().all():
+        candidate_ids.add(m.id)
+        candidate_ids.add(m.user_id)
+
+    invite_clauses = []
+    if emails:
+        invite_clauses.append(func.lower(StaffInvite.email).in_(emails))
+    if phones:
+        invite_clauses.append(StaffInvite.phone_e164.in_(phones))
+    if names:
+        invite_clauses.append(func.lower(StaffInvite.full_name).in_(names))
+
+    if invite_clauses:
+        matched_invites_stmt = select(StaffInvite).where(
+            StaffInvite.institute_id == institute_id,
+            StaffInvite.role != "owner",
+            or_(*invite_clauses),
+        )
+        for inv in (await session.execute(matched_invites_stmt)).scalars().all():
+            candidate_ids.add(inv.id)
+
+    id_list = list(candidate_ids)
+
+    comp_stmt = (
+        select(StaffCompensationProfile)
+        .where(
+            StaffCompensationProfile.institute_id == institute_id,
+            StaffCompensationProfile.staff_id.in_(id_list),
+        )
+        .order_by(StaffCompensationProfile.updated_at.desc())
+    )
+    comp = (await session.execute(comp_stmt)).scalars().first()
+
+    att_stmt = (
+        select(StaffAttendanceRecord)
+        .where(
+            StaffAttendanceRecord.institute_id == institute_id,
+            StaffAttendanceRecord.staff_id.in_(id_list),
+            StaffAttendanceRecord.attendance_date >= start_date,
+            StaffAttendanceRecord.attendance_date <= end_date,
+        )
+        .order_by(StaffAttendanceRecord.updated_at.desc())
+    )
+    att_by_date: dict[date, StaffAttendanceRecord] = {}
+    for rec in (await session.execute(att_stmt)).scalars().all():
+        att_by_date.setdefault(rec.attendance_date, rec)
+    member_att = list(att_by_date.values())
+
+    pay_stmt = (
+        select(StaffPayrollRecord)
+        .where(
+            StaffPayrollRecord.institute_id == institute_id,
+            StaffPayrollRecord.staff_id.in_(id_list),
+            StaffPayrollRecord.payroll_month == payroll_month,
+        )
+        .order_by(StaffPayrollRecord.updated_at.desc())
+    )
+    pay_rec = (await session.execute(pay_stmt)).scalars().first()
 
     full_name = (
         format_proper_name(member.display_name)
