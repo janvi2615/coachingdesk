@@ -4495,8 +4495,9 @@ export function OwnerDashboard({
                       {detailAttendance.map((entry) => {
                         const studentObj = studentMap.get(entry.student_id);
                         const absentPhone = studentObj?.parent_phone_e164 || studentObj?.phone_e164 || "";
+                        const hasAbsentPhone = absentPhone.replace(/\D/g, "").length >= 10;
                         const absentAlertUrl =
-                          entry.status === "absent"
+                          entry.status === "absent" && hasAbsentPhone
                             ? buildWhatsAppUrl(
                                 absentPhone,
                                 buildAbsenteeAlertMessage({
@@ -4516,17 +4517,28 @@ export function OwnerDashboard({
                               {entry.full_name}
                             </span>
                             <div className="flex items-center gap-2">
-                              {entry.status === "absent" && (
-                                <a
-                                  href={absentAlertUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-700"
-                                >
-                                  <MessageCircle className="h-3 w-3" />
-                                  Send Absent WhatsApp Alert
-                                </a>
-                              )}
+                              {entry.status === "absent" &&
+                                (hasAbsentPhone ? (
+                                  <a
+                                    href={absentAlertUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-700"
+                                  >
+                                    <MessageCircle className="h-3 w-3" />
+                                    Send Absent WhatsApp Alert
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    title="No phone saved"
+                                    className="inline-flex min-h-[34px] cursor-not-allowed items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-400"
+                                  >
+                                    <MessageCircle className="h-3 w-3" />
+                                    No phone saved
+                                  </button>
+                                ))}
                               <span
                                 className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
                                   entry.status === "present"

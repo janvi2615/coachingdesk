@@ -1120,25 +1120,36 @@ export function TeacherDashboard({
                                   );
                                 })}
                               </div>
-                              {entry.status === "absent" && (
-                                <a
-                                  href={buildWhatsAppUrl(
-                                    entry.parent_phone_e164 || entry.phone_e164,
-                                    buildAbsenteeAlertMessage({
-                                      studentName: entry.full_name,
-                                      batchName: selectedBatch?.name ?? "Class",
-                                      date: attendanceDate,
-                                      instituteName: activeMembership.institute_name,
-                                    }),
-                                  )}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
-                                >
-                                  <MessageCircle className="h-3.5 w-3.5" />
-                                  Send Absent WhatsApp Alert
-                                </a>
-                              )}
+                              {entry.status === "absent" &&
+                                ((entry.parent_phone_e164 || entry.phone_e164 || "").replace(/\D/g, "").length >= 10 ? (
+                                  <a
+                                    href={buildWhatsAppUrl(
+                                      entry.parent_phone_e164 || entry.phone_e164,
+                                      buildAbsenteeAlertMessage({
+                                        studentName: entry.full_name,
+                                        batchName: selectedBatch?.name ?? "Class",
+                                        date: attendanceDate,
+                                        instituteName: activeMembership.institute_name,
+                                      }),
+                                    )}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    Send Absent WhatsApp Alert
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    title="No phone saved"
+                                    className="inline-flex min-h-[38px] cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-400"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    No phone saved
+                                  </button>
+                                ))}
                             </div>
                           </div>
                         ))}
@@ -1163,7 +1174,22 @@ export function TeacherDashboard({
                               .filter((e) => e.status === "absent")
                               .map((absentStu) => {
                                 const targetPhone =
-                                  absentStu.parent_phone_e164 || absentStu.phone_e164;
+                                  absentStu.parent_phone_e164 || absentStu.phone_e164 || "";
+                                const hasPhone = targetPhone.replace(/\D/g, "").length >= 10;
+                                if (!hasPhone) {
+                                  return (
+                                    <button
+                                      key={absentStu.student_id}
+                                      type="button"
+                                      disabled
+                                      title="No phone saved"
+                                      className="inline-flex min-h-[38px] cursor-not-allowed items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-400"
+                                    >
+                                      <MessageCircle className="h-3.5 w-3.5" />
+                                      {absentStu.full_name} (No phone saved)
+                                    </button>
+                                  );
+                                }
                                 const url = buildWhatsAppUrl(
                                   targetPhone,
                                   buildAbsenteeAlertMessage({
@@ -1220,9 +1246,13 @@ export function TeacherDashboard({
                                 type="button"
                                 onClick={() => {
                                   const nextSent: Record<string, boolean> = { ...sentAlertStudentIds };
+                                  let openedCount = 0;
                                   savedAbsentees.forEach((absentStu) => {
                                     const targetPhone =
-                                      absentStu.parent_phone_e164 || absentStu.phone_e164;
+                                      absentStu.parent_phone_e164 || absentStu.phone_e164 || "";
+                                    if (targetPhone.replace(/\D/g, "").length < 10) {
+                                      return;
+                                    }
                                     const whatsappUrl = buildWhatsAppUrl(
                                       targetPhone,
                                       buildAbsenteeAlertMessage({
@@ -1234,10 +1264,13 @@ export function TeacherDashboard({
                                     );
                                     window.open(whatsappUrl, "_blank", "noopener,noreferrer");
                                     nextSent[absentStu.student_id] = true;
+                                    openedCount += 1;
                                   });
                                   setSentAlertStudentIds(nextSent);
                                   setToastMessage(
-                                    `Opened WhatsApp absent alerts for ${savedAbsentees.length} parent(s).`,
+                                    openedCount > 0
+                                      ? `Opened WhatsApp absent alerts for ${openedCount} parent(s).`
+                                      : "No valid parent/student phone numbers saved for these absentees.",
                                   );
                                 }}
                                 className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-700"
@@ -1251,16 +1284,19 @@ export function TeacherDashboard({
                             <div className="mt-3 space-y-2">
                               {savedAbsentees.map((absentStu) => {
                                 const targetPhone =
-                                  absentStu.parent_phone_e164 || absentStu.phone_e164;
-                                const whatsappUrl = buildWhatsAppUrl(
-                                  targetPhone,
-                                  buildAbsenteeAlertMessage({
-                                    studentName: absentStu.full_name,
-                                    batchName: selectedBatch?.name ?? "Class",
-                                    date: attendanceDate,
-                                    instituteName: activeMembership.institute_name,
-                                  }),
-                                );
+                                  absentStu.parent_phone_e164 || absentStu.phone_e164 || "";
+                                const hasPhone = targetPhone.replace(/\D/g, "").length >= 10;
+                                const whatsappUrl = hasPhone
+                                  ? buildWhatsAppUrl(
+                                      targetPhone,
+                                      buildAbsenteeAlertMessage({
+                                        studentName: absentStu.full_name,
+                                        batchName: selectedBatch?.name ?? "Class",
+                                        date: attendanceDate,
+                                        instituteName: activeMembership.institute_name,
+                                      }),
+                                    )
+                                  : "";
                                 return (
                                   <div
                                     key={absentStu.student_id}
@@ -1271,18 +1307,30 @@ export function TeacherDashboard({
                                         {absentStu.full_name} (Absent)
                                       </p>
                                       <p className="text-[11px] text-slate-500">
-                                        Alert number: {targetPhone}
+                                        Alert number: {hasPhone ? targetPhone : "No phone saved"}
                                       </p>
                                     </div>
-                                    <a
-                                      href={whatsappUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
-                                    >
-                                      <MessageCircle className="h-4 w-4" />
-                                      Send WhatsApp Alert
-                                    </a>
+                                    {hasPhone ? (
+                                      <a
+                                        href={whatsappUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
+                                      >
+                                        <MessageCircle className="h-4 w-4" />
+                                        Send WhatsApp Alert
+                                      </a>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled
+                                        title="No phone saved"
+                                        className="inline-flex min-h-[44px] w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-400 sm:w-auto"
+                                      >
+                                        <MessageCircle className="h-4 w-4" />
+                                        No phone saved
+                                      </button>
+                                    )}
                                   </div>
                                 );
                               })}
