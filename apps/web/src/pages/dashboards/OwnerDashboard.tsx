@@ -2013,10 +2013,10 @@ export function OwnerDashboard({
               return (
                 <div
                   key={item.label}
-                  className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5"
+                  className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs sm:p-5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-slate-500">{item.label}</span>
+                    <span className="text-[11px] leading-tight font-semibold text-slate-500 sm:text-xs">{item.label}</span>
                     <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:h-9 sm:w-9 ${item.tone}`}>
                       <Icon className="h-4 w-4" />
                     </div>
@@ -2531,7 +2531,7 @@ export function OwnerDashboard({
                   <div className="relative">
                 <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
                 <input
-                  type="search"
+                  type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search any student across all classes..."

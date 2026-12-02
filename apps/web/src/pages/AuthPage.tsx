@@ -312,7 +312,7 @@ export function AuthPage({
         </div>
 
         {/* Main Card */}
-        <div className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-xl shadow-slate-200/60 sm:p-8">
+        <div className="rounded-3xl border border-slate-200/90 bg-white p-4 shadow-xl shadow-slate-200/60 sm:p-8">
           {/* Obvious Role Switcher */}
           <div
             role="tablist"
@@ -324,14 +324,14 @@ export function AuthPage({
               role="tab"
               aria-selected={portalTab === "staff"}
               onClick={() => handleTabSwitch("staff")}
-              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition sm:text-sm ${
+              className={`flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition sm:gap-2 sm:px-3 sm:text-sm ${
                 portalTab === "staff"
                   ? "bg-white text-indigo-700 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              <Briefcase className="h-4 w-4 shrink-0" />
-              <span className="truncate">Institute / Teacher</span>
+              <Briefcase className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <span className="whitespace-nowrap">Institute / Teacher</span>
             </button>
 
             <button
@@ -339,14 +339,14 @@ export function AuthPage({
               role="tab"
               aria-selected={portalTab === "student"}
               onClick={() => handleTabSwitch("student")}
-              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition sm:text-sm ${
+              className={`flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition sm:gap-2 sm:px-3 sm:text-sm ${
                 portalTab === "student"
                   ? "bg-white text-emerald-700 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              <BookOpenCheck className="h-4 w-4 shrink-0" />
-              <span className="truncate">Student / Parent</span>
+              <BookOpenCheck className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <span className="whitespace-nowrap">Student / Parent</span>
             </button>
           </div>
 

@@ -512,7 +512,7 @@ async def generate_current_month_fees(
     ).scalars().all()
     existing_set = set(existing_rows)
 
-    created_records: list[StudentFeeRecord] = []
+    created_fees: list[tuple[StudentFee, Student]] = []
     skipped_existing = 0
     skipped_no_fee = 0
 
@@ -549,12 +549,15 @@ async def generate_current_month_fees(
             updated_at=now,
         )
         session.add(fee)
-        created_records.append(
-            _to_fee_record(fee, stu, batch_names_by_student.get(stu.id, []))
-        )
+        created_fees.append((fee, stu))
 
-    if created_records:
+    if created_fees:
         await session.flush()
+
+    created_records = [
+        _to_fee_record(fee, stu, batch_names_by_student.get(stu.id, []))
+        for fee, stu in created_fees
+    ]
 
     return MonthlyFeeGenerationResult(
         billing_month=resolved_month,

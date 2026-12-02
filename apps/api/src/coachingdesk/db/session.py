@@ -1656,6 +1656,152 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                     END IF;
                 END $$
                 """,
+                # Owner-only Staff Compensation, Attendance, Payroll & Admission Enquiries
+                """
+                CREATE TABLE IF NOT EXISTS staff_compensation_profiles (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+                    staff_id UUID NOT NULL,
+                    salary_type TEXT NOT NULL DEFAULT 'fixed_monthly',
+                    monthly_salary NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+                    per_class_rate NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+                    free_paid_leaves_per_month INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    CONSTRAINT staff_comp_salary_type_check CHECK (salary_type IN ('fixed_monthly', 'per_class')),
+                    CONSTRAINT uq_staff_comp_inst_staff UNIQUE (institute_id, staff_id)
+                )
+                """,
+                "DROP TRIGGER IF EXISTS trg_staff_comp_updated_at ON staff_compensation_profiles",
+                """
+                CREATE TRIGGER trg_staff_comp_updated_at
+                    BEFORE UPDATE ON staff_compensation_profiles
+                    FOR EACH ROW
+                    EXECUTE FUNCTION set_updated_at()
+                """,
+                "ALTER TABLE staff_compensation_profiles ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE staff_compensation_profiles FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS staff_comp_tenant_policy ON staff_compensation_profiles",
+                """
+                CREATE POLICY staff_comp_tenant_policy
+                    ON staff_compensation_profiles
+                    FOR ALL
+                    USING (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                    WITH CHECK (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS staff_attendance_records (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+                    staff_id UUID NOT NULL,
+                    attendance_date DATE NOT NULL,
+                    status TEXT NOT NULL,
+                    classes_taken INTEGER NOT NULL DEFAULT 1,
+                    notes TEXT NOT NULL DEFAULT '',
+                    marked_by_user_id UUID,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    CONSTRAINT staff_att_status_check CHECK (status IN ('present', 'absent', 'half_day', 'paid_leave')),
+                    CONSTRAINT uq_staff_att_inst_staff_date UNIQUE (institute_id, staff_id, attendance_date)
+                )
+                """,
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_staff_attendance_inst_date "
+                    "ON staff_attendance_records (institute_id, attendance_date)"
+                ),
+                "DROP TRIGGER IF EXISTS trg_staff_att_updated_at ON staff_attendance_records",
+                """
+                CREATE TRIGGER trg_staff_att_updated_at
+                    BEFORE UPDATE ON staff_attendance_records
+                    FOR EACH ROW
+                    EXECUTE FUNCTION set_updated_at()
+                """,
+                "ALTER TABLE staff_attendance_records ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE staff_attendance_records FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS staff_att_tenant_policy ON staff_attendance_records",
+                """
+                CREATE POLICY staff_att_tenant_policy
+                    ON staff_attendance_records
+                    FOR ALL
+                    USING (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                    WITH CHECK (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS staff_payroll_records (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+                    staff_id UUID NOT NULL,
+                    payroll_month VARCHAR(7) NOT NULL,
+                    advance_paid NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    paid_date DATE,
+                    payment_mode TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    paid_by_user_id UUID,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    CONSTRAINT staff_payroll_status_check CHECK (status IN ('pending', 'paid')),
+                    CONSTRAINT uq_staff_payroll_inst_staff_month UNIQUE (institute_id, staff_id, payroll_month)
+                )
+                """,
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_staff_payroll_inst_month "
+                    "ON staff_payroll_records (institute_id, payroll_month)"
+                ),
+                "DROP TRIGGER IF EXISTS trg_staff_payroll_updated_at ON staff_payroll_records",
+                """
+                CREATE TRIGGER trg_staff_payroll_updated_at
+                    BEFORE UPDATE ON staff_payroll_records
+                    FOR EACH ROW
+                    EXECUTE FUNCTION set_updated_at()
+                """,
+                "ALTER TABLE staff_payroll_records ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE staff_payroll_records FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS staff_payroll_tenant_policy ON staff_payroll_records",
+                """
+                CREATE POLICY staff_payroll_tenant_policy
+                    ON staff_payroll_records
+                    FOR ALL
+                    USING (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                    WITH CHECK (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS enquiries (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+                    student_name VARCHAR(120) NOT NULL,
+                    parent_phone VARCHAR(24) NOT NULL DEFAULT '',
+                    interested_batch_id UUID REFERENCES batches(id) ON DELETE SET NULL,
+                    follow_up_date DATE,
+                    status TEXT NOT NULL DEFAULT 'new',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_by_user_id UUID,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    CONSTRAINT enquiries_status_check CHECK (status IN ('new', 'demo_scheduled', 'converted', 'closed'))
+                )
+                """,
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_enquiries_inst_created "
+                    "ON enquiries (institute_id, created_at DESC)"
+                ),
+                "DROP TRIGGER IF EXISTS trg_enquiries_updated_at ON enquiries",
+                """
+                CREATE TRIGGER trg_enquiries_updated_at
+                    BEFORE UPDATE ON enquiries
+                    FOR EACH ROW
+                    EXECUTE FUNCTION set_updated_at()
+                """,
+                "ALTER TABLE enquiries ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE enquiries FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS enquiries_tenant_policy ON enquiries",
+                """
+                CREATE POLICY enquiries_tenant_policy
+                    ON enquiries
+                    FOR ALL
+                    USING (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                    WITH CHECK (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
+                """,
             ]
             for sql in statements:
                 await session.execute(text(sql))

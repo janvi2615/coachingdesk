@@ -88,16 +88,20 @@ export function TopBar({
           {switchViewLabel && onSwitchView && (
             <button
               type="button"
+              aria-label={switchViewLabel}
               onClick={onSwitchView}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100 sm:min-h-[44px] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100 sm:min-h-[44px] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
             >
               <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-              <span className="max-w-[96px] truncate sm:max-w-none">{switchViewLabel}</span>
+              <span className="sm:hidden">
+                {switchViewLabel.toLowerCase().includes("owner") ? "Owner View" : "Teacher View"}
+              </span>
+              <span className="hidden sm:inline">{switchViewLabel}</span>
             </button>
           )}
 
           {memberships.length > 0 && (
-            <label className="flex min-h-[40px] max-w-[116px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] sm:min-h-[44px] sm:max-w-[240px] sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm">
+            <label className="flex min-h-[40px] max-w-[152px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] sm:min-h-[44px] sm:max-w-[240px] sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm">
               <Building2 className="h-3.5 w-3.5 shrink-0 text-slate-500 sm:h-4 sm:w-4" />
               <span className="sr-only">Active Coaching</span>
               <select

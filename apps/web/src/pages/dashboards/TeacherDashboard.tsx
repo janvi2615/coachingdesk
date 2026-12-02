@@ -714,13 +714,15 @@ export function TeacherDashboard({
     setError(null);
     setAiStatusMsg(null);
     try {
-      await publishBatchAiPaper(session, selectedBatchId, {
+      const createdPaper = await publishBatchAiPaper(session, selectedBatchId, {
         ...generatedDraft,
         paper_mode: publishPaperMode,
         scheduled_start_at: scheduledStartIso,
         scheduled_end_at: scheduledEndIso,
       });
       const publishedTitle = generatedDraft.title;
+      setAiPapers((prev) => [createdPaper, ...prev.filter((p) => p.id !== createdPaper.id)]);
+      batchCacheRef.current.delete(`${selectedBatchId}:${attendanceDate}`);
       setAiStatusMsg(
         `"${publishedTitle}" published to student dashboard for ${selectedBatch?.name ?? "this batch"}!`,
       );
