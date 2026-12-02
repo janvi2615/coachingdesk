@@ -4,6 +4,7 @@ import { ErrorBanner } from "./components/ErrorBanner";
 import { LoadingScreen } from "./components/LoadingScreen";
 import { OwnerPaywallScreen } from "./components/OwnerPaywallScreen";
 import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
+import { SuperAdminGateCard } from "./components/SuperAdminGateCard";
 import {
   apiStaffPinLogin,
   apiStudentPinLogin,
@@ -13,7 +14,12 @@ import {
 } from "./lib/api";
 import { getPublicEnv } from "./lib/env";
 import { getPublicInviteContext } from "./lib/operationsClient";
-import { fetchInstituteSubscription } from "./lib/subscriptionClient";
+import {
+  fetchInstituteSubscription,
+  fetchSuperAdminAuthStatus,
+  getStoredSuperAdminToken,
+  setStoredSuperAdminToken,
+} from "./lib/subscriptionClient";
 import { getSupabaseClient } from "./lib/supabase";
 import { AuthPage, normalizeIndianPhone } from "./pages/AuthPage";
 import { InstituteSetupPage } from "./pages/InstituteSetupPage";
@@ -262,6 +268,11 @@ export function App() {
     if (typeof window === "undefined") return false;
     return window.location.pathname.replace(/\/+$/, "") === "/super-admin";
   });
+  const [superAdminPhoneRequired, setSuperAdminPhoneRequired] = useState<boolean | null>(null);
+  const [superAdminVerified, setSuperAdminVerified] = useState<boolean>(() =>
+    Boolean(getStoredSuperAdminToken()),
+  );
+  const [superAdminOwnerFallback, setSuperAdminOwnerFallback] = useState<boolean>(false);
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(
     null,
   );
@@ -341,6 +352,10 @@ export function App() {
     setSubscriptionLockTriggered(false);
     setSubscriptionCheckedInstituteId(null);
     setAutoLoginError(null);
+    setStoredSuperAdminToken(null);
+    setSuperAdminPhoneRequired(null);
+    setSuperAdminVerified(false);
+    setSuperAdminOwnerFallback(false);
   }, []);
 
   const clearSupabaseSessionSafely = useCallback(async () => {
@@ -797,6 +812,34 @@ export function App() {
     return <LoadingScreen message="Checking login session..." />;
   }
 
+  useEffect(() => {
+    if (!accessToken || !meData?.is_super_admin || superAdminOwnerFallback) {
+      return;
+    }
+    if (getStoredSuperAdminToken()) {
+      setSuperAdminVerified(true);
+      setSuperAdminPhoneRequired(true);
+      return;
+    }
+    let cancelled = false;
+    void fetchSuperAdminAuthStatus(accessToken)
+      .then((res) => {
+        if (cancelled) return;
+        setSuperAdminPhoneRequired(res.phone_verification_required);
+        if (!res.phone_verification_required) {
+          setSuperAdminVerified(true);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Fail closed: require phone verification if auth-status check fails
+        setSuperAdminPhoneRequired(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, meData?.is_super_admin, superAdminOwnerFallback]);
+
   if (studentSession) {
     if (subscriptionLockTriggered) {
       return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
@@ -839,22 +882,6 @@ export function App() {
     );
   }
 
-  if (isSuperAdminRoute) {
-    return (
-      <SuperAdminDashboard
-        userEmail={meData?.user.email ?? null}
-        accessToken={accessToken}
-        onExitSuperAdmin={() => {
-          setIsSuperAdminRoute(false);
-          if (typeof window !== "undefined") {
-            window.history.replaceState({}, "", "/");
-          }
-        }}
-        onSignOut={() => void handleSignOut()}
-      />
-    );
-  }
-
   if (meLoading && !meData) {
     return <LoadingScreen message="Loading your coaching workspace..." />;
   }
@@ -872,6 +899,80 @@ export function App() {
 
   if (!meData) {
     return <LoadingScreen />;
+  }
+
+  if (meData.is_super_admin && !superAdminOwnerFallback) {
+    if (superAdminVerified) {
+      return (
+        <SuperAdminDashboard
+          userEmail={meData.user.email ?? null}
+          accessToken={accessToken}
+          onExitSuperAdmin={() => {
+            setSuperAdminOwnerFallback(true);
+            setIsSuperAdminRoute(false);
+            if (typeof window !== "undefined") {
+              window.history.replaceState({}, "", "/");
+            }
+          }}
+          onLockSuperAdmin={() => {
+            setStoredSuperAdminToken(null);
+            setSuperAdminVerified(false);
+            setSuperAdminPhoneRequired(true);
+            setSuperAdminOwnerFallback(false);
+            setIsSuperAdminRoute(false);
+            if (typeof window !== "undefined") {
+              window.history.replaceState({}, "", "/");
+            }
+          }}
+          onSignOut={() => void handleSignOut()}
+        />
+      );
+    }
+
+    if (superAdminPhoneRequired === null) {
+      return <LoadingScreen message="Checking Super Admin verification..." />;
+    }
+
+    return (
+      <SuperAdminGateCard
+        accessToken={accessToken}
+        userEmail={meData.user.email ?? null}
+        onVerified={() => {
+          setSuperAdminVerified(true);
+          setSuperAdminOwnerFallback(false);
+          setIsSuperAdminRoute(true);
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", "/super-admin");
+          }
+        }}
+        onFallbackToOwner={() => {
+          setStoredSuperAdminToken(null);
+          setSuperAdminVerified(false);
+          setSuperAdminOwnerFallback(true);
+          setIsSuperAdminRoute(false);
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", "/");
+          }
+        }}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
+  if (isSuperAdminRoute) {
+    return (
+      <SuperAdminDashboard
+        userEmail={meData.user.email ?? null}
+        accessToken={accessToken}
+        onExitSuperAdmin={() => {
+          setIsSuperAdminRoute(false);
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", "/");
+          }
+        }}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
   }
 
   if (meData.memberships.length === 0) {

@@ -18,7 +18,9 @@ import {
 import { NotificationBell } from "../components/NotificationBell";
 import { PushPermissionBanner } from "../components/PushPermissionBanner";
 import {
+  ApiHttpError,
   fetchSuperAdminOverview,
+  setStoredSuperAdminToken,
   superAdminApproveUpi,
   superAdminExtendTrial,
   superAdminLockInstitute,
@@ -30,6 +32,7 @@ interface SuperAdminDashboardProps {
   userEmail: string | null;
   accessToken: string;
   onExitSuperAdmin: () => void;
+  onLockSuperAdmin?: () => void;
   onSignOut: () => Promise<void> | void;
 }
 
@@ -63,6 +66,7 @@ export function SuperAdminDashboard({
   userEmail,
   accessToken,
   onExitSuperAdmin,
+  onLockSuperAdmin,
   onSignOut,
 }: SuperAdminDashboardProps) {
   const [overview, setOverview] = useState<SuperAdminOverviewResponse | null>(null);
@@ -80,11 +84,18 @@ export function SuperAdminDashboard({
       const data = await fetchSuperAdminOverview(accessToken);
       setOverview(data);
     } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 423) {
+        setStoredSuperAdminToken(null);
+        if (onLockSuperAdmin) {
+          onLockSuperAdmin();
+          return;
+        }
+      }
       setError(err instanceof Error ? err.message : "Failed to load Super-Admin overview.");
     } finally {
       setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, onLockSuperAdmin]);
 
   useEffect(() => {
     void loadOverview();
@@ -270,6 +281,21 @@ export function SuperAdminDashboard({
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStoredSuperAdminToken(null);
+                if (onLockSuperAdmin) {
+                  onLockSuperAdmin();
+                } else {
+                  onExitSuperAdmin();
+                }
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Lock / Switch
             </button>
             <button
               type="button"

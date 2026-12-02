@@ -22,6 +22,15 @@ function buildHeaders(accessToken?: string | null, instituteId?: string | null):
   }
   if (instituteId) {
     headers["X-Institute-Id"] = instituteId;
+  } else if (typeof window !== "undefined") {
+    try {
+      const superAdminToken = window.sessionStorage.getItem("coachingdesk_super_admin_token");
+      if (superAdminToken) {
+        headers["X-Super-Admin-Token"] = superAdminToken;
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
   }
   return headers;
 }

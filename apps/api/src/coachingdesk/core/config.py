@@ -5,6 +5,7 @@ Secret values use SecretStr so they do not appear when settings are printed.
 
 from functools import lru_cache
 from pathlib import Path
+import re
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -50,6 +51,7 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     gemini_api_key: SecretStr | None = Field(default=None)
     super_admin_emails: str = ""
+    super_admin_phone: str = ""
     razorpay_key_id: str | None = None
     razorpay_key_secret: SecretStr | None = None
     razorpay_webhook_secret: SecretStr | None = None
@@ -67,6 +69,11 @@ class Settings(BaseSettings):
             for email in self.super_admin_emails.split(",")
             if email.strip()
         )
+
+    @property
+    def super_admin_phone_last10(self) -> str:
+        digits = re.sub(r"\D", "", self.super_admin_phone or "")
+        return digits[-10:] if len(digits) >= 10 else ""
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -18,6 +18,8 @@ STUDENT_TOKEN_ISSUER = "coachingdesk-student"
 STUDENT_TOKEN_AUDIENCE = "coachingdesk-student"
 STAFF_TOKEN_ISSUER = "coachingdesk-staff"
 STAFF_TOKEN_AUDIENCE = "coachingdesk-staff"
+SUPER_ADMIN_TOKEN_ISSUER = "coachingdesk-super-admin"
+SUPER_ADMIN_TOKEN_AUDIENCE = "coachingdesk-super-admin"
 _FALLBACK_STUDENT_SECRET = secrets.token_urlsafe(48)
 
 
@@ -94,6 +96,54 @@ def create_staff_access_token(
         "exp": int((now + timedelta(days=expires_days)).timestamp()),
     }
     return jwt.encode(payload, get_student_signing_secret(settings), algorithm="HS256")
+
+
+def create_super_admin_access_token(
+    *,
+    user_id: UUID,
+    email: str,
+    settings: Settings,
+    expires_hours: int = 12,
+) -> str:
+    """Issue a signed 12-hour HS256 token after Super Admin mobile number verification."""
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email,
+        "role": "super_admin",
+        "iss": SUPER_ADMIN_TOKEN_ISSUER,
+        "aud": SUPER_ADMIN_TOKEN_AUDIENCE,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=expires_hours)).timestamp()),
+    }
+    return jwt.encode(payload, get_student_signing_secret(settings), algorithm="HS256")
+
+
+def verify_super_admin_access_token(
+    token: str,
+    *,
+    expected_user_id: UUID,
+    settings: Settings,
+) -> bool:
+    """Verify the X-Super-Admin-Token header belongs to the signed-in Super Admin."""
+    cleaned = token.strip()
+    if not cleaned:
+        return False
+    try:
+        payload = jwt.decode(
+            cleaned,
+            get_student_signing_secret(settings),
+            algorithms=["HS256"],
+            issuer=SUPER_ADMIN_TOKEN_ISSUER,
+            audience=SUPER_ADMIN_TOKEN_AUDIENCE,
+            options={"require": ["sub", "exp", "iss", "aud", "role"]},
+        )
+    except PyJWTError:
+        return False
+    return (
+        payload.get("sub") == str(expected_user_id)
+        and payload.get("role") == "super_admin"
+    )
 
 
 @lru_cache(maxsize=8)

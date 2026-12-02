@@ -357,7 +357,8 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
       expect(screen.getAllByText("Apex Academy").length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getByRole("button", { name: /Extend \+30d/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Lock/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Lock$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Lock \/ Switch/i })).toBeInTheDocument();
     expect(screen.getByText("pay_123")).toBeInTheDocument();
 
     fetchMock.mockRestore();

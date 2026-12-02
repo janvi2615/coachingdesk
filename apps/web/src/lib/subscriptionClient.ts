@@ -11,6 +11,30 @@ import type {
   SuperAdminOverviewResponse,
 } from "../types/api";
 
+const SUPER_ADMIN_TOKEN_STORAGE_KEY = "coachingdesk_super_admin_token";
+
+export function getStoredSuperAdminToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(SUPER_ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredSuperAdminToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(SUPER_ADMIN_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(SUPER_ADMIN_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
 function getApiBaseUrl(): string {
   return getPublicEnv().apiBaseUrl;
 }
@@ -26,6 +50,28 @@ function authHeaders(accessToken: string, instituteId?: string): HeadersInit {
   return headers;
 }
 
+function superAdminHeaders(accessToken: string): HeadersInit {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+  };
+  const superAdminToken = getStoredSuperAdminToken();
+  if (superAdminToken) {
+    headers["X-Super-Admin-Token"] = superAdminToken;
+  }
+  return headers;
+}
+
+export class ApiHttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
@@ -35,7 +81,7 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
     } catch {
       // Ignore parse error
     }
-    throw new Error(message);
+    throw new ApiHttpError(message, response.status);
   }
   return (await response.json()) as T;
 }
@@ -102,12 +148,44 @@ export async function submitUpiPaymentProof(
   return parseJsonOrThrow<SubscriptionStatusResponse>(response);
 }
 
+export interface SuperAdminAuthStatusResponse {
+  phone_verification_required: boolean;
+}
+
+export interface VerifySuperAdminPhoneResponse {
+  verified: boolean;
+  super_admin_token?: string | null;
+  fallback_to_owner?: boolean;
+}
+
+export async function fetchSuperAdminAuthStatus(
+  accessToken: string,
+): Promise<SuperAdminAuthStatusResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/v1/super-admin/auth-status`, {
+    method: "GET",
+    headers: authHeaders(accessToken),
+  });
+  return parseJsonOrThrow<SuperAdminAuthStatusResponse>(response);
+}
+
+export async function verifySuperAdminPhone(
+  accessToken: string,
+  phone: string,
+): Promise<VerifySuperAdminPhoneResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/v1/super-admin/verify-phone`, {
+    method: "POST",
+    headers: authHeaders(accessToken),
+    body: JSON.stringify({ phone }),
+  });
+  return parseJsonOrThrow<VerifySuperAdminPhoneResponse>(response);
+}
+
 export async function fetchSuperAdminOverview(
   accessToken: string,
 ): Promise<SuperAdminOverviewResponse> {
   const response = await fetch(`${getApiBaseUrl()}/v1/super-admin/overview`, {
     method: "GET",
-    headers: authHeaders(accessToken),
+    headers: superAdminHeaders(accessToken),
   });
   return parseJsonOrThrow<SuperAdminOverviewResponse>(response);
 }
@@ -121,7 +199,7 @@ export async function superAdminExtendTrial(
     `${getApiBaseUrl()}/v1/super-admin/institutes/${encodeURIComponent(instituteId)}/extend-trial`,
     {
       method: "POST",
-      headers: authHeaders(accessToken),
+      headers: superAdminHeaders(accessToken),
       body: JSON.stringify({ days }),
     },
   );
@@ -136,7 +214,7 @@ export async function superAdminLockInstitute(
     `${getApiBaseUrl()}/v1/super-admin/institutes/${encodeURIComponent(instituteId)}/lock`,
     {
       method: "POST",
-      headers: authHeaders(accessToken),
+      headers: superAdminHeaders(accessToken),
     },
   );
   return parseJsonOrThrow<InstituteActionResponse>(response);
@@ -150,7 +228,7 @@ export async function superAdminUnlockInstitute(
     `${getApiBaseUrl()}/v1/super-admin/institutes/${encodeURIComponent(instituteId)}/unlock`,
     {
       method: "POST",
-      headers: authHeaders(accessToken),
+      headers: superAdminHeaders(accessToken),
     },
   );
   return parseJsonOrThrow<InstituteActionResponse>(response);
@@ -165,7 +243,7 @@ export async function superAdminApproveUpi(
     `${getApiBaseUrl()}/v1/super-admin/institutes/${encodeURIComponent(instituteId)}/approve-upi`,
     {
       method: "POST",
-      headers: authHeaders(accessToken),
+      headers: superAdminHeaders(accessToken),
       body: JSON.stringify(payload ?? {}),
     },
   );

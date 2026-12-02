@@ -1,15 +1,22 @@
 """Protected Super-Admin platform-owner routes (/v1/super-admin)."""
 
 from datetime import datetime
+import hmac
+import re
+import time
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_current_user, get_db_session
-from coachingdesk.core.security import AuthenticatedUser
+from coachingdesk.core.security import (
+    AuthenticatedUser,
+    create_super_admin_access_token,
+    verify_super_admin_access_token,
+)
 from coachingdesk.db.session import set_rls_context
 from coachingdesk.db.subscriptions_repo import (
     approve_upi_payment_by_super_admin,
@@ -90,12 +97,58 @@ class InstituteActionResponse(BaseModel):
     is_blocked: bool
 
 
-async def require_super_admin(
+class SuperAdminAuthStatusResponse(BaseModel):
+    phone_verification_required: bool
+
+
+class VerifySuperAdminPhoneRequest(BaseModel):
+    phone: str = Field(min_length=4, max_length=24)
+
+
+class VerifySuperAdminPhoneResponse(BaseModel):
+    verified: bool
+    super_admin_token: str | None = None
+    fallback_to_owner: bool = False
+
+
+_PHONE_RATE_LIMIT_WINDOW_SECONDS = 15 * 60
+_PHONE_RATE_LIMIT_MAX_FAILURES = 5
+_FAILED_PHONE_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _normalize_last10_digits(raw_phone: str) -> str:
+    digits = re.sub(r"\D", "", raw_phone or "")
+    return digits[-10:] if len(digits) >= 10 else ""
+
+
+def _prune_and_check_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    cutoff = now - _PHONE_RATE_LIMIT_WINDOW_SECONDS
+    recent = [ts for ts in _FAILED_PHONE_ATTEMPTS.get(key, []) if ts >= cutoff]
+    if recent:
+        _FAILED_PHONE_ATTEMPTS[key] = recent
+    else:
+        _FAILED_PHONE_ATTEMPTS.pop(key, None)
+    if len(recent) >= _PHONE_RATE_LIMIT_MAX_FAILURES:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed verification attempts. Please wait 15 minutes.",
+        )
+
+
+def _record_failed_phone_attempt(key: str) -> None:
+    now = time.monotonic()
+    cutoff = now - _PHONE_RATE_LIMIT_WINDOW_SECONDS
+    recent = [ts for ts in _FAILED_PHONE_ATTEMPTS.get(key, []) if ts >= cutoff]
+    recent.append(now)
+    _FAILED_PHONE_ATTEMPTS[key] = recent
+
+
+async def require_super_admin_identity(
     request: Request,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> AuthenticatedUser:
-    """Verify the signed-in user is configured as a platform Super-Admin."""
+    """Verify the signed-in user's email is configured as a platform Super-Admin."""
     settings = request.app.state.settings
     user_email = (current_user.email or "").strip().lower()
     if not user_email or user_email not in settings.super_admin_email_set:
@@ -103,6 +156,28 @@ async def require_super_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Super-Admin access required",
         )
+    return current_user
+
+
+async def require_super_admin(
+    request: Request,
+    current_user: Annotated[AuthenticatedUser, Depends(require_super_admin_identity)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    x_super_admin_token: Annotated[str | None, Header(alias="X-Super-Admin-Token")] = None,
+) -> AuthenticatedUser:
+    """Verify Super-Admin identity, optional mobile-gate token, and enable Super-Admin RLS."""
+    settings = request.app.state.settings
+    user_email = (current_user.email or "").strip().lower()
+    if (settings.super_admin_phone or "").strip():
+        if not x_super_admin_token or not verify_super_admin_access_token(
+            x_super_admin_token,
+            expected_user_id=current_user.user_id,
+            settings=settings,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Super Admin mobile verification required",
+            )
     await set_rls_context(
         session,
         user_id=current_user.user_id,
@@ -110,6 +185,67 @@ async def require_super_admin(
         super_admin=True,
     )
     return current_user
+
+
+@router.get("/auth-status", response_model=SuperAdminAuthStatusResponse)
+async def read_super_admin_auth_status(
+    request: Request,
+    _: Annotated[AuthenticatedUser, Depends(require_super_admin_identity)],
+) -> SuperAdminAuthStatusResponse:
+    """Return whether Super Admin access requires mobile number verification."""
+    settings = request.app.state.settings
+    return SuperAdminAuthStatusResponse(
+        phone_verification_required=bool((settings.super_admin_phone or "").strip())
+    )
+
+
+@router.post("/verify-phone", response_model=VerifySuperAdminPhoneResponse)
+async def verify_super_admin_phone(
+    request: Request,
+    payload: VerifySuperAdminPhoneRequest,
+    current_user: Annotated[AuthenticatedUser, Depends(require_super_admin_identity)],
+) -> VerifySuperAdminPhoneResponse:
+    """Verify the Super Admin's registered 10-digit mobile number or signal Owner fallback."""
+    settings = request.app.state.settings
+    user_key = str(current_user.user_id)
+    _prune_and_check_rate_limit(user_key)
+
+    expected_digits = _normalize_last10_digits(settings.super_admin_phone or "")
+    user_email = (current_user.email or "").strip().lower()
+    if not expected_digits:
+        token = create_super_admin_access_token(
+            user_id=current_user.user_id,
+            email=user_email,
+            settings=settings,
+            expires_hours=12,
+        )
+        return VerifySuperAdminPhoneResponse(
+            verified=True,
+            super_admin_token=token,
+            fallback_to_owner=False,
+        )
+
+    submitted_digits = _normalize_last10_digits(payload.phone)
+    if len(submitted_digits) == 10 and hmac.compare_digest(submitted_digits, expected_digits):
+        _FAILED_PHONE_ATTEMPTS.pop(user_key, None)
+        token = create_super_admin_access_token(
+            user_id=current_user.user_id,
+            email=user_email,
+            settings=settings,
+            expires_hours=12,
+        )
+        return VerifySuperAdminPhoneResponse(
+            verified=True,
+            super_admin_token=token,
+            fallback_to_owner=False,
+        )
+
+    _record_failed_phone_attempt(user_key)
+    return VerifySuperAdminPhoneResponse(
+        verified=False,
+        super_admin_token=None,
+        fallback_to_owner=True,
+    )
 
 
 @router.get("/overview", response_model=SuperAdminOverviewResponse)

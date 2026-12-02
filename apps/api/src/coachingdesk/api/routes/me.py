@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,10 +36,12 @@ class MeResponse(BaseModel):
 
     user: UserProfile
     memberships: list[InstituteMembershipItem]
+    is_super_admin: bool = False
 
 
 @router.get("/me", response_model=MeResponse)
 async def read_me(
+    request: Request,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_user_db_session)],
 ) -> MeResponse:
@@ -48,7 +50,11 @@ async def read_me(
         return MeResponse(
             user=UserProfile(id=current_user.user_id, email=current_user.email),
             memberships=[],
+            is_super_admin=False,
         )
+    settings = request.app.state.settings
+    user_email = (current_user.email or "").strip().lower()
+    is_super_admin = bool(user_email and user_email in settings.super_admin_email_set)
     await accept_pending_staff_invites(
         session,
         user_id=current_user.user_id,
@@ -67,4 +73,5 @@ async def read_me(
             )
             for record in records
         ],
+        is_super_admin=is_super_admin,
     )

@@ -42,6 +42,7 @@ export interface InstituteMembership {
 export interface MeResponse {
   user: UserProfile;
   memberships: InstituteMembership[];
+  is_super_admin?: boolean;
 }
 
 export interface CreateInstitutePayload {

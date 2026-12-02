@@ -10,7 +10,7 @@ from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_current_user, get_db_session
-from coachingdesk.core.security import AuthenticatedUser
+from coachingdesk.core.security import AuthenticatedUser, verify_super_admin_access_token
 from coachingdesk.db.models import (
     Institute,
     Notice,
@@ -107,6 +107,23 @@ def _is_super_admin_user(request: Request, current_user: AuthenticatedUser) -> b
     return bool(user_email and user_email in settings.super_admin_email_set)
 
 
+def _has_verified_super_admin_gate(
+    request: Request,
+    current_user: AuthenticatedUser,
+    x_super_admin_token: str | None,
+) -> bool:
+    settings = request.app.state.settings
+    if not (settings.super_admin_phone or "").strip():
+        return True
+    if not x_super_admin_token:
+        return False
+    return verify_super_admin_access_token(
+        x_super_admin_token,
+        expected_user_id=current_user.user_id,
+        settings=settings,
+    )
+
+
 @router.get("/vapid-public-key", response_model=VapidPublicKeyResponse)
 async def get_vapid_public_key(request: Request) -> VapidPublicKeyResponse:
     """Return the server's VAPID public key for browser push subscription."""
@@ -121,6 +138,7 @@ async def subscribe_push_notifications(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     x_institute_id: Annotated[str | None, Header(alias="X-Institute-Id")] = None,
+    x_super_admin_token: Annotated[str | None, Header(alias="X-Super-Admin-Token")] = None,
 ) -> SubscribePushResponse:
     """Save or update a Web Push subscription for super_admin, owner, teacher, or student."""
     if current_user.role == "student":
@@ -147,6 +165,11 @@ async def subscribe_push_notifications(
     )
     if not raw_institute_id:
         if _is_super_admin_user(request, current_user):
+            if not _has_verified_super_admin_gate(request, current_user, x_super_admin_token):
+                raise HTTPException(
+                    status_code=status.HTTP_423_LOCKED,
+                    detail="Super Admin mobile verification required",
+                )
             await upsert_push_subscription(
                 session,
                 institute_id=None,
@@ -200,6 +223,7 @@ async def get_notification_feed(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     x_institute_id: Annotated[str | None, Header(alias="X-Institute-Id")] = None,
+    x_super_admin_token: Annotated[str | None, Header(alias="X-Super-Admin-Token")] = None,
 ) -> NotificationFeedResponse:
     """Return recent role-relevant alerts and unread count for the top-bar Notification Bell."""
     now = datetime.now(UTC)
@@ -273,7 +297,9 @@ async def get_notification_feed(
 
     # Platform Super Admin (no X-Institute-Id required)
     if not x_institute_id or not x_institute_id.strip():
-        if _is_super_admin_user(request, current_user):
+        if _is_super_admin_user(request, current_user) and _has_verified_super_admin_gate(
+            request, current_user, x_super_admin_token
+        ):
             user_email = (current_user.email or "").strip().lower()
             await set_rls_context(
                 session,
