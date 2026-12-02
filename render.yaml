@@ -24,3 +24,11 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: PLATFORM_UPI_ID
+        value: 6377850360-k6a8@ybl
+      - key: SUBSCRIPTION_MONTHLY_PRICE_INR
+        value: "500"
+      - key: SUBSCRIPTION_YEARLY_PRICE_INR
+        value: "4999"
+      - key: SUPER_ADMIN_EMAILS
+        sync: false

@@ -26,6 +26,7 @@ import {
   Wallet,
 } from "lucide-react";
 
+import { LoadingScreen } from "../../components/LoadingScreen";
 import { NOTICE_PRIORITY_META } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { TopBar } from "../../components/TopBar";
@@ -243,6 +244,10 @@ export function StudentDashboard({
 
   if (subscriptionExpired || overview?.portal_unavailable) {
     return <PortalMaintenanceScreen onSignOut={onSignOut} />;
+  }
+
+  if (loading && !overview) {
+    return <LoadingScreen message="Loading student portal..." />;
   }
 
   return (
