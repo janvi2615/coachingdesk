@@ -319,6 +319,7 @@ export type StudentOverviewResponse = {
   fees: StudentPortalFeeItem[];
   practice_papers: StudentPracticePaperItem[];
   notices?: StudentNoticeItem[];
+  timetable_slots?: TimetableSlotItem[];
   academic_history?: AcademicHistoryItem[];
   portal_unavailable?: boolean;
 };
@@ -835,15 +836,24 @@ export interface StaffPayrollLedgerResponse {
   rows: StaffPayrollItem[];
 }
 
-export type EnquiryStatus = "new" | "demo_scheduled" | "converted" | "closed";
+export type EnquiryStatus =
+  | "new"
+  | "demo_scheduled"
+  | "follow_up"
+  | "converted"
+  | "lost"
+  | "closed";
 
 export interface EnquiryItem {
   id: string;
   institute_id: string;
   student_name: string;
   parent_phone: string;
+  class_level?: string;
   interested_batch_id: string | null;
+  target_batch_id?: string | null;
   interested_batch_name: string;
+  demo_date?: string | null;
   follow_up_date: string | null;
   status: EnquiryStatus;
   notes: string;
@@ -854,7 +864,10 @@ export interface EnquiryItem {
 export interface CreateEnquiryPayload {
   student_name: string;
   parent_phone?: string;
+  class_level?: string;
   interested_batch_id?: string | null;
+  target_batch_id?: string | null;
+  demo_date?: string | null;
   follow_up_date?: string | null;
   status?: EnquiryStatus;
   notes?: string;
@@ -863,10 +876,36 @@ export interface CreateEnquiryPayload {
 export interface UpdateEnquiryPayload {
   student_name?: string;
   parent_phone?: string;
+  class_level?: string;
   interested_batch_id?: string | null;
+  target_batch_id?: string | null;
   clear_interested_batch?: boolean;
+  demo_date?: string | null;
+  clear_demo_date?: boolean;
   follow_up_date?: string | null;
   clear_follow_up_date?: boolean;
   status?: EnquiryStatus;
   notes?: string;
+}
+
+export type DayOfWeek = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface TimetableSlotItem {
+  id: string;
+  institute_id?: string;
+  batch_id: string;
+  batch_name: string;
+  day_of_week: DayOfWeek;
+  start_time: string;
+  end_time: string;
+  subject: string;
+  teacher_name: string;
+}
+
+export interface CreateTimetableSlotPayload {
+  day_of_week: DayOfWeek;
+  start_time: string;
+  end_time: string;
+  subject?: string;
+  teacher_name?: string;
 }

@@ -23,6 +23,7 @@ from coachingdesk.api.routes.students import router as students_router
 from coachingdesk.api.routes.subscriptions import router as subscriptions_router
 from coachingdesk.api.routes.subscriptions import webhook_router as webhooks_router
 from coachingdesk.api.routes.super_admin import router as super_admin_router
+from coachingdesk.api.routes.timetable import router as timetable_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
@@ -46,3 +47,4 @@ api_router.include_router(student_portal_router)
 api_router.include_router(subscriptions_router)
 api_router.include_router(webhooks_router)
 api_router.include_router(super_admin_router)
+api_router.include_router(timetable_router)

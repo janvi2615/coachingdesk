@@ -10,6 +10,8 @@ import type {
   CreateStaffPayload,
   CreateStudentPayload,
   CreateTestPayload,
+  CreateTimetableSlotPayload,
+  DayOfWeek,
   EnquiryItem,
   FeeSettingsItem,
   FeesListResponse,
@@ -35,6 +37,7 @@ import type {
   StudyMaterialItem,
   SubmitPaymentProofPayload,
   TestItem,
+  TimetableSlotItem,
   UpdateBatchPayload,
   UpdateEnquiryPayload,
   UpdateFeeSettingsPayload,
@@ -54,6 +57,7 @@ import {
   apiCreateNotice,
   apiCreateStaff,
   apiCreateStudent,
+  apiCreateTimetableSlot,
   apiDeleteAiPaper,
   apiDeleteBatch,
   apiDeleteEnquiry,
@@ -62,6 +66,7 @@ import {
   apiDeleteNotice,
   apiDeleteStaff,
   apiDeleteStudent,
+  apiDeleteTimetableSlot,
   apiEnrollStudentInBatch,
   apiFetchStudentOverview,
   apiGenerateAiPaper,
@@ -82,6 +87,7 @@ import {
   apiListNotices,
   apiListStaff,
   apiListStudents,
+  apiListTimetableSlots,
   apiPromoteBatch,
   apiPublishBatchAiPaper,
   apiSaveBatchAttendance,
@@ -638,4 +644,33 @@ export async function updateEnquiry(
 
 export async function deleteEnquiry(session: OperationsSession, enquiryId: string): Promise<void> {
   await apiDeleteEnquiry(requireToken(session), session.instituteId, enquiryId);
+}
+
+export async function listTimetableSlots(
+  session: OperationsSession,
+  params?: { batchId?: string; dayOfWeek?: DayOfWeek },
+): Promise<TimetableSlotItem[]> {
+  const res = await apiListTimetableSlots(requireToken(session), session.instituteId, params);
+  return res.slots ?? [];
+}
+
+export async function createTimetableSlot(
+  session: OperationsSession,
+  batchId: string,
+  payload: CreateTimetableSlotPayload,
+): Promise<TimetableSlotItem> {
+  const res = await apiCreateTimetableSlot(
+    requireToken(session),
+    session.instituteId,
+    batchId,
+    payload,
+  );
+  return res.slot;
+}
+
+export async function deleteTimetableSlot(
+  session: OperationsSession,
+  slotId: string,
+): Promise<void> {
+  await apiDeleteTimetableSlot(requireToken(session), session.instituteId, slotId);
 }

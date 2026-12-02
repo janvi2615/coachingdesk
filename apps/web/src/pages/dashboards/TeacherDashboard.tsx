@@ -27,10 +27,12 @@ import {
   X,
 } from "lucide-react";
 
+import { BatchTimetablePanel } from "../../components/BatchTimetablePanel";
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { PushPermissionBanner } from "../../components/PushPermissionBanner";
+import { TodaysClassesCard } from "../../components/TodaysClassesCard";
 import { TopBar } from "../../components/TopBar";
 import { SUBSCRIPTION_EXPIRED_EVENT } from "../../lib/api";
 import {
@@ -46,6 +48,7 @@ import {
   listBatchMaterials,
   listBatchTests,
   listNotices,
+  listTimetableSlots,
   publishBatchAiPaper,
   releaseAiPaperAnswerKey,
   saveBatchAttendance,
@@ -80,6 +83,7 @@ import type {
   StaffPayrollItem,
   StudyMaterialItem,
   TestItem,
+  TimetableSlotItem,
 } from "../../types/api";
 
 interface TeacherDashboardProps {
@@ -93,7 +97,7 @@ interface TeacherDashboardProps {
   onSignOut: () => void;
 }
 
-type TeacherTab = "attendance" | "marks" | "materials" | "ai_generator" | "notices";
+type TeacherTab = "attendance" | "marks" | "materials" | "ai_generator" | "timetable" | "notices";
 
 const QUESTION_TYPE_LABELS: Record<QuestionTypeChoice, string> = {
   mcq: "MCQ (Objective)",
@@ -133,6 +137,7 @@ export function TeacherDashboard({
   const title = STAFF_TITLES[activeMembership.role] ?? "Teacher Workspace";
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [timetableSlots, setTimetableSlots] = useState<TimetableSlotItem[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<TeacherTab>(() => {
     if (typeof window !== "undefined" && window.location.pathname === "/notices") {
@@ -312,6 +317,14 @@ export function TeacherDashboard({
         ? rawList.filter((b) => b.teacher_user_id === currentUserId)
         : rawList.filter((b) => Boolean(b.teacher_user_id));
       setBatches(assignedList);
+      void listTimetableSlots(session)
+        .then((slots) => {
+          const assignedIds = new Set(assignedList.map((b) => b.id));
+          setTimetableSlots(
+            assignedIds.size > 0 ? slots.filter((s) => assignedIds.has(s.batch_id)) : slots,
+          );
+        })
+        .catch(() => setTimetableSlots([]));
       const initialBatchId = assignedList[0]?.id ?? "";
       setSelectedBatchId((current) =>
         current && assignedList.some((b) => b.id === current) ? current : initialBatchId,
@@ -928,6 +941,7 @@ export function TeacherDashboard({
           accessToken={accessToken}
           instituteId={activeMembership.institute_id}
         />
+        <TodaysClassesCard slots={timetableSlots} />
         {activeTab === "attendance" && (
           <>
             <section className="rounded-3xl bg-gradient-to-r from-sky-600 to-indigo-600 p-5 text-white shadow-lg shadow-sky-200/60 sm:p-8">
@@ -1160,6 +1174,20 @@ export function TeacherDashboard({
                   >
                     <Sparkles className="h-4 w-4 shrink-0" />
                     <span className="truncate">AI Paper ({aiPapers.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "timetable"}
+                    onClick={() => setActiveTab("timetable")}
+                    className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-1.5 md:px-4 md:py-2 md:text-sm ${
+                      activeTab === "timetable"
+                        ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white"
+                        : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    }`}
+                  >
+                    <CalendarDays className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Timetable</span>
                   </button>
                   <button
                     type="button"
@@ -1880,6 +1908,36 @@ export function TeacherDashboard({
                         );
                       })}
                     </div>
+                  )}
+                </div>
+              ) : activeTab === "timetable" ? (
+                <div className="mt-4 md:mt-5">
+                  {selectedBatch ? (
+                    <BatchTimetablePanel
+                      session={session}
+                      batch={selectedBatch}
+                      onChanged={() => {
+                        void listTimetableSlots(session)
+                          .then((slots) => {
+                            const assignedIds = new Set(batches.map((b) => b.id));
+                            setTimetableSlots(
+                              assignedIds.size > 0
+                                ? slots.filter((s) => assignedIds.has(s.batch_id))
+                                : slots,
+                            );
+                          })
+                          .catch(() => undefined);
+                      }}
+                      onSuccess={(msg) => {
+                        setError(null);
+                        setToastMessage(msg);
+                      }}
+                      onError={(msg) => setError(msg)}
+                    />
+                  ) : (
+                    <p className="py-6 text-center text-sm text-slate-500">
+                      Select a batch to manage its weekly timetable.
+                    </p>
                   )}
                 </div>
               ) : activeTab === "notices" ? (

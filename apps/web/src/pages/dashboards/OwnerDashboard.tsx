@@ -6,6 +6,7 @@ import {
   Award,
   BookOpen,
   CalendarClock,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -42,6 +43,7 @@ import {
 } from "lucide-react";
 
 import { AbsentParentNotifyStrip } from "../../components/AbsentParentNotifyStrip";
+import { BatchTimetablePanel } from "../../components/BatchTimetablePanel";
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { EnquiriesPanel } from "../../components/EnquiriesPanel";
 import { FeePassbookPanel } from "../../components/FeePassbookPanel";
@@ -50,6 +52,11 @@ import { OwnerPaywallScreen } from "../../components/OwnerPaywallScreen";
 import { OwnerStaffPayrollPanel } from "../../components/OwnerStaffPayrollPanel";
 import { TestsMarksPanel } from "../../components/TestsMarksPanel";
 import { PushPermissionBanner } from "../../components/PushPermissionBanner";
+import { ReportCardModal } from "../../components/ReportCardModal";
+import {
+  StudentProgressChart,
+  type ProgressTestPoint,
+} from "../../components/StudentProgressChart";
 import { TopBar } from "../../components/TopBar";
 import { getPublicEnv } from "../../lib/env";
 import { printFeeReceipt } from "../../lib/printReceipt";
@@ -126,7 +133,7 @@ interface OwnerDashboardProps {
 
 type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff" | "history" | "billing";
 type ActiveModal = "batch" | "student" | "teacher" | null;
-type BatchDetailTab = "students" | "attendance" | "marks";
+type BatchDetailTab = "students" | "attendance" | "marks" | "timetable";
 
 interface DeleteConfirmTarget {
   kind: "batch" | "student" | "staff" | "fee";
@@ -241,6 +248,8 @@ export function OwnerDashboard({
   // Student form state (create & edit) & Student Details modal state
   const [modalError, setModalError] = useState<string | null>(null);
   const [detailStudent, setDetailStudent] = useState<StudentItem | null>(null);
+  const [detailStudentMarks, setDetailStudentMarks] = useState<ProgressTestPoint[]>([]);
+  const [ownerReportCardOpen, setOwnerReportCardOpen] = useState(false);
   const [openStudentMenuId, setOpenStudentMenuId] = useState<string | null>(null);
   const [generatingProgressCardId, setGeneratingProgressCardId] = useState<string | null>(null);
   const [copiedCredStudentId, setCopiedCredStudentId] = useState<string | null>(null);
@@ -581,12 +590,56 @@ export function OwnerDashboard({
   }
 
   function handleConvertEnquiryToAdmission(enquiry: EnquiryItem) {
-    openStudentModal(enquiry.interested_batch_id ?? undefined);
+    openStudentModal(enquiry.target_batch_id ?? enquiry.interested_batch_id ?? undefined);
     setStuName(enquiry.student_name);
     setStuPhone(enquiry.parent_phone);
     setStuParentPhone(enquiry.parent_phone);
+    setStuCourse(enquiry.class_level ?? "");
     setConvertingEnquiryId(enquiry.id);
   }
+
+  useEffect(() => {
+    if (!detailStudent) {
+      setDetailStudentMarks([]);
+      setOwnerReportCardOpen(false);
+      return;
+    }
+    let cancelled = false;
+    const batchIds = detailStudent.batch_ids.slice(0, 5);
+    if (batchIds.length === 0) {
+      setDetailStudentMarks([]);
+      return;
+    }
+    void Promise.all(
+      batchIds.map((bid) => listBatchTests(session, bid).catch(() => [])),
+    ).then((batchesTests) => {
+      if (cancelled) return;
+      const points: ProgressTestPoint[] = [];
+      for (const tests of batchesTests) {
+        for (const t of tests) {
+          const mark = t.marks.find((m) => m.student_id === detailStudent.id);
+          if (mark) {
+            const pct =
+              t.max_marks > 0 ? Math.round((mark.marks_obtained / t.max_marks) * 100) : 0;
+            points.push({
+              test_id: t.id,
+              title: t.title,
+              subject: t.subject,
+              test_date: t.test_date,
+              marks_obtained: mark.marks_obtained,
+              max_marks: t.max_marks,
+              percentage: pct,
+              remarks: mark.remarks || "",
+            });
+          }
+        }
+      }
+      setDetailStudentMarks(points);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailStudent, session]);
 
   async function handleGenerateProgressCard(stu: StudentItem) {
     setGeneratingProgressCardId(stu.id);
@@ -4033,6 +4086,7 @@ export function OwnerDashboard({
                   { id: "students", label: "Students", icon: Users },
                   { id: "attendance", label: "Attendance", icon: ClipboardCheck },
                   { id: "marks", label: "Marks", icon: Award },
+                  { id: "timetable", label: "Timetable", icon: CalendarDays },
                 ] as const
               ).map((tab) => {
                 const Icon = tab.icon;
@@ -4223,6 +4277,16 @@ export function OwnerDashboard({
                     instituteName={activeMembership.institute_name}
                   />
                 </div>
+              ) : detailTab === "timetable" ? (
+                <BatchTimetablePanel
+                  session={session}
+                  batch={detailBatch}
+                  onSuccess={(msg) => {
+                    setError(null);
+                    setActionBanner(msg);
+                  }}
+                  onError={(msg) => setError(msg)}
+                />
               ) : loadingBatchDetail ? (
                 <p className="py-6 text-center text-xs text-slate-500">Loading test marks...</p>
               ) : detailTests.length === 0 ? (
@@ -4380,6 +4444,20 @@ export function OwnerDashboard({
                   </div>
                 </div>
 
+                <div className="mt-4">
+                  <StudentProgressChart
+                    marks={detailStudentMarks}
+                    attendancePercentage={
+                      typeof detailStudent.attendance_percentage === "number"
+                        ? detailStudent.attendance_percentage
+                        : null
+                    }
+                    attendancePresent={detailStudent.attendance_present ?? 0}
+                    attendanceTotal={detailStudent.attendance_total ?? 0}
+                    onOpenReportCard={() => setOwnerReportCardOpen(true)}
+                  />
+                </div>
+
                 {stuFees.length > 0 && (
                   <div className="mt-4">
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -4418,6 +4496,14 @@ export function OwnerDashboard({
                 )}
 
                 <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setOwnerReportCardOpen(true)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Download Report Card (PDF)
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleGenerateProgressCard(detailStudent)}
@@ -4686,6 +4772,34 @@ export function OwnerDashboard({
             await onRefreshSubscription?.();
           }}
           onSignOut={onSignOut}
+        />
+      )}
+      {detailStudent && (
+        <ReportCardModal
+          open={ownerReportCardOpen}
+          onClose={() => setOwnerReportCardOpen(false)}
+          instituteName={activeMembership.institute_name}
+          instituteAddress={instituteAddress || undefined}
+          studentName={detailStudent.full_name}
+          rollNumber={detailStudent.roll_number || undefined}
+          studentId={detailStudent.id}
+          batchName={
+            detailStudent.batch_ids
+              .map((bid) => batchMap.get(bid)?.name)
+              .filter(Boolean)
+              .join(", ") ||
+            detailStudent.course ||
+            "Enrolled Batch"
+          }
+          attendancePercentage={
+            typeof detailStudent.attendance_percentage === "number"
+              ? detailStudent.attendance_percentage
+              : null
+          }
+          attendancePresent={detailStudent.attendance_present ?? 0}
+          attendanceTotal={detailStudent.attendance_total ?? 0}
+          marks={detailStudentMarks}
+          allowEditRemarks
         />
       )}
     </div>

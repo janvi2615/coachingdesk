@@ -505,14 +505,39 @@ class Enquiry(Base):
     )
     student_name: Mapped[str] = mapped_column(String(120), nullable=False)
     parent_phone: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    class_level: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     interested_batch_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("batches.id", ondelete="SET NULL"),
         nullable=True,
     )
+    demo_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     follow_up_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="new")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BatchTimetableSlot(Base):
+    __tablename__ = "batch_timetable_slots"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    batch_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("batches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    day_of_week: Mapped[str] = mapped_column(String(8), nullable=False)
+    start_time: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_time: Mapped[str] = mapped_column(String(16), nullable=False)
+    subject: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    teacher_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

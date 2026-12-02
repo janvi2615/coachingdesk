@@ -19,7 +19,7 @@ from coachingdesk.db.payroll_enquiries_repo import (
 
 router = APIRouter(prefix="/v1", tags=["enquiries"])
 
-EnquiryStatus = Literal["new", "demo_scheduled", "converted", "closed"]
+EnquiryStatus = Literal["new", "demo_scheduled", "follow_up", "converted", "lost", "closed"]
 
 
 class EnquiryItem(BaseModel):
@@ -27,8 +27,11 @@ class EnquiryItem(BaseModel):
     institute_id: UUID
     student_name: str
     parent_phone: str
+    class_level: str = ""
     interested_batch_id: UUID | None = None
+    target_batch_id: UUID | None = None
     interested_batch_name: str = ""
+    demo_date: date | None = None
     follow_up_date: date | None = None
     status: EnquiryStatus
     notes: str = ""
@@ -43,7 +46,10 @@ class EnquiryListResponse(BaseModel):
 class CreateEnquiryRequest(BaseModel):
     student_name: str = Field(min_length=2, max_length=120)
     parent_phone: str = Field(default="", max_length=24)
+    class_level: str = Field(default="", max_length=80)
     interested_batch_id: UUID | None = None
+    target_batch_id: UUID | None = None
+    demo_date: date | None = None
     follow_up_date: date | None = None
     status: EnquiryStatus = "new"
     notes: str = Field(default="", max_length=1000)
@@ -60,8 +66,12 @@ class CreateEnquiryRequest(BaseModel):
 class UpdateEnquiryRequest(BaseModel):
     student_name: str | None = Field(default=None, min_length=2, max_length=120)
     parent_phone: str | None = Field(default=None, max_length=24)
+    class_level: str | None = Field(default=None, max_length=80)
     interested_batch_id: UUID | None = None
+    target_batch_id: UUID | None = None
     clear_interested_batch: bool = False
+    demo_date: date | None = None
+    clear_demo_date: bool = False
     follow_up_date: date | None = None
     clear_follow_up_date: bool = False
     status: EnquiryStatus | None = None
@@ -88,8 +98,11 @@ def _to_item(row) -> EnquiryItem:  # noqa: ANN001
         institute_id=row.institute_id,
         student_name=row.student_name,
         parent_phone=row.parent_phone,
+        class_level=getattr(row, "class_level", "") or "",
         interested_batch_id=row.interested_batch_id,
+        target_batch_id=row.interested_batch_id,
         interested_batch_name=row.interested_batch_name,
+        demo_date=getattr(row, "demo_date", None),
         follow_up_date=row.follow_up_date,
         status=row.status,
         notes=row.notes,
@@ -127,7 +140,9 @@ async def add_enquiry(
             institute_id=ctx.institute_id,
             student_name=payload.student_name,
             parent_phone=payload.parent_phone,
-            interested_batch_id=payload.interested_batch_id,
+            class_level=payload.class_level,
+            interested_batch_id=payload.target_batch_id or payload.interested_batch_id,
+            demo_date=payload.demo_date,
             follow_up_date=payload.follow_up_date,
             enquiry_status=payload.status,
             notes=payload.notes,
@@ -160,8 +175,11 @@ async def edit_enquiry(
             enquiry_id=enquiry_id,
             student_name=payload.student_name,
             parent_phone=payload.parent_phone,
-            interested_batch_id=payload.interested_batch_id,
+            class_level=payload.class_level,
+            interested_batch_id=payload.target_batch_id or payload.interested_batch_id,
             clear_interested_batch=payload.clear_interested_batch,
+            demo_date=payload.demo_date,
+            clear_demo_date=payload.clear_demo_date,
             follow_up_date=payload.follow_up_date,
             clear_follow_up_date=payload.clear_follow_up_date,
             enquiry_status=payload.status,

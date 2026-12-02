@@ -347,14 +347,19 @@ export function buildEnquiryFollowUpMessage(params: {
   studentName: string;
   instituteName: string;
   batchName?: string;
+  classLevel?: string;
+  demoDate?: string | null;
 }): string {
+  const classPart = params.classLevel?.trim() ? ` (${params.classLevel.trim()})` : "";
   const batchPart = params.batchName?.trim()
     ? ` for our *${params.batchName.trim()}* batch`
     : "";
+  const demoPart = params.demoDate?.trim()
+    ? `\n\nYour demo class is scheduled for *${params.demoDate.trim()}*.`
+    : " Please let us know a convenient time to schedule a demo class or share any questions you may have.";
   return (
     `Hello! Warm greetings from *${params.instituteName || "CoachingDesk"}*.\n\n` +
-    `Thank you for enquiring about admission for *${params.studentName}*${batchPart}. ` +
-    `Please let us know a convenient time to schedule a demo class or share any questions you may have.`
+    `Thank you for enquiring about admission for *${params.studentName}*${classPart}${batchPart}.${demoPart}`
   );
 }
 

@@ -12,7 +12,7 @@ from coachingdesk.api.deps import get_current_user, get_user_db_session
 from coachingdesk.api.routes.ai_papers import PracticeQuestionItem
 from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import AuthenticatedUser
-from coachingdesk.db.models import Student, StudentFee
+from coachingdesk.db.models import BatchTimetableSlot, Student, StudentFee
 from coachingdesk.db.operations_repo import ConflictError, NotFoundError, get_student_overview
 from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
 from coachingdesk.db.stage4_repo import submit_fee_payment_proof
@@ -137,6 +137,17 @@ class StudentNoticeItem(BaseModel):
     created_at: str
 
 
+class StudentTimetableSlotItem(BaseModel):
+    id: str
+    batch_id: str
+    batch_name: str = ""
+    day_of_week: str
+    start_time: str
+    end_time: str
+    subject: str = ""
+    teacher_name: str = ""
+
+
 class StudentOverviewResponse(BaseModel):
     student_id: str | None = None
     institute_id: str | None = None
@@ -155,6 +166,7 @@ class StudentOverviewResponse(BaseModel):
     fees: list[StudentPortalFeeItem] = []
     practice_papers: list[StudentPracticePaperItem] = []
     notices: list[StudentNoticeItem] = []
+    timetable_slots: list[StudentTimetableSlotItem] = []
     academic_history: list[dict[str, Any]] = []
     portal_unavailable: bool = False
 
@@ -195,6 +207,38 @@ async def read_student_overview(
     if current_user.student_id is not None:
         kwargs["student_id"] = current_user.student_id
     data = await get_student_overview(session, **kwargs)  # type: ignore[arg-type]
+    batch_rows = data.get("batches") or []
+    batch_name_by_id = {str(b["id"]): str(b.get("name", "")) for b in batch_rows}
+    if batch_name_by_id:
+        try:
+            batch_uuids = [UUID(bid) for bid in batch_name_by_id]
+            slot_rows = (
+                await session.execute(
+                    select(BatchTimetableSlot).where(BatchTimetableSlot.batch_id.in_(batch_uuids))
+                )
+            ).scalars().all()
+            day_order = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+            sorted_slots = sorted(
+                slot_rows,
+                key=lambda s: (day_order.get(s.day_of_week, 9), s.start_time),
+            )
+            data["timetable_slots"] = [
+                {
+                    "id": str(s.id),
+                    "batch_id": str(s.batch_id),
+                    "batch_name": batch_name_by_id.get(str(s.batch_id), ""),
+                    "day_of_week": s.day_of_week,
+                    "start_time": s.start_time,
+                    "end_time": s.end_time,
+                    "subject": s.subject,
+                    "teacher_name": s.teacher_name,
+                }
+                for s in sorted_slots
+            ]
+        except Exception:  # noqa: BLE001
+            data["timetable_slots"] = []
+    else:
+        data["timetable_slots"] = []
     return StudentOverviewResponse(**data)  # type: ignore[arg-type]
 
 

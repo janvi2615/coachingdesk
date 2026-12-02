@@ -30,6 +30,9 @@ import { LoadingScreen } from "../../components/LoadingScreen";
 import { NOTICE_PRIORITY_META } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
 import { PushPermissionBanner } from "../../components/PushPermissionBanner";
+import { ReportCardModal } from "../../components/ReportCardModal";
+import { StudentProgressChart } from "../../components/StudentProgressChart";
+import { TodaysClassesCard } from "../../components/TodaysClassesCard";
 import { TopBar } from "../../components/TopBar";
 import { UpiPaymentPanel } from "../../components/UpiPaymentPanel";
 import {
@@ -87,6 +90,7 @@ export function StudentDashboard({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [materialFilter, setMaterialFilter] = useState<MaterialFilter>("all");
+  const [reportCardOpen, setReportCardOpen] = useState(false);
   const [activePaperId, setActivePaperId] = useState<string | null>(null);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, Record<string, number>>>({});
   const [checkedPaperIds, setCheckedPaperIds] = useState<Record<string, boolean>>({});
@@ -459,6 +463,13 @@ export function StudentDashboard({
           </section>
         )}
 
+        {overview && (
+          <TodaysClassesCard
+            slots={overview.timetable_slots ?? []}
+            emptyHint="No classes scheduled for your batch today."
+          />
+        )}
+
         {/* Crisp 3-Column Summary Row */}
         <section
           aria-label="Student Quick Metrics"
@@ -800,6 +811,21 @@ export function StudentDashboard({
                     </span>
                   )}
                 </div>
+
+                {overview && (
+                  <div className="mt-4">
+                    <StudentProgressChart
+                      marks={overview.marks}
+                      attendancePercentage={overview.attendance_summary?.percentage ?? null}
+                      attendancePresent={
+                        (overview.attendance_summary?.present_count ?? 0) +
+                        (overview.attendance_summary?.late_count ?? 0)
+                      }
+                      attendanceTotal={overview.attendance_summary?.total_classes ?? 0}
+                      onOpenReportCard={() => setReportCardOpen(true)}
+                    />
+                  </div>
+                )}
 
                 {!overview || overview.marks.length === 0 ? (
                   <p className="py-8 text-center text-sm text-slate-500">
@@ -1583,6 +1609,28 @@ export function StudentDashboard({
           </>
         )}
       </main>
+      {overview && (
+        <ReportCardModal
+          open={reportCardOpen}
+          onClose={() => setReportCardOpen(false)}
+          instituteName={resolvedInstituteName || "CoachingDesk Institute"}
+          studentName={overview.student_name || "Student"}
+          rollNumber={overview.roll_number}
+          studentId={overview.student_id ?? undefined}
+          batchName={
+            overview.batches && overview.batches.length > 0
+              ? overview.batches.map((b) => b.name).join(", ")
+              : overview.course || "Enrolled Batch"
+          }
+          attendancePercentage={overview.attendance_summary?.percentage ?? null}
+          attendancePresent={
+            (overview.attendance_summary?.present_count ?? 0) +
+            (overview.attendance_summary?.late_count ?? 0)
+          }
+          attendanceTotal={overview.attendance_summary?.total_classes ?? 0}
+          marks={overview.marks}
+        />
+      )}
     </div>
   );
 }

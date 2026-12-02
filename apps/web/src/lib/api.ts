@@ -13,6 +13,8 @@ import type {
   CreateStaffPayload,
   CreateStudentPayload,
   CreateTestPayload,
+  CreateTimetableSlotPayload,
+  DayOfWeek,
   EnquiryItem,
   FeeSettingsItem,
   FeesListResponse,
@@ -41,6 +43,7 @@ import type {
   StudyMaterialItem,
   SubmitPaymentProofPayload,
   TestItem,
+  TimetableSlotItem,
   UpdateBatchPayload,
   UpdateEnquiryPayload,
   UpdateFeeSettingsPayload,
@@ -818,6 +821,50 @@ export function apiDeleteEnquiry(
   enquiryId: string,
 ) {
   return requestJson<void>(`/v1/enquiries/${enquiryId}`, {
+    method: "DELETE",
+    accessToken,
+    instituteId,
+  });
+}
+
+export function apiListTimetableSlots(
+  accessToken: string,
+  instituteId: string,
+  params?: { batchId?: string; dayOfWeek?: DayOfWeek },
+) {
+  const qs = new URLSearchParams();
+  if (params?.batchId) qs.set("batch_id", params.batchId);
+  if (params?.dayOfWeek) qs.set("day_of_week", params.dayOfWeek);
+  const query = qs.toString();
+  return requestJson<{ slots: TimetableSlotItem[] }>(
+    query ? `/v1/timetable?${query}` : "/v1/timetable",
+    {
+      accessToken,
+      instituteId,
+    },
+  );
+}
+
+export function apiCreateTimetableSlot(
+  accessToken: string,
+  instituteId: string,
+  batchId: string,
+  payload: CreateTimetableSlotPayload,
+) {
+  return requestJson<{ slot: TimetableSlotItem }>(`/v1/batches/${batchId}/timetable`, {
+    method: "POST",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiDeleteTimetableSlot(
+  accessToken: string,
+  instituteId: string,
+  slotId: string,
+) {
+  return requestJson<void>(`/v1/timetable/${slotId}`, {
     method: "DELETE",
     accessToken,
     instituteId,

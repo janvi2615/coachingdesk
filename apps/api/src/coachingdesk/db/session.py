@@ -1874,6 +1874,94 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not ensure push_subscriptions runtime schema: %s", exc)
 
+    # PRO SPRINT 2: Enquiries (class_level, demo_date, statuses) & Weekly Batch Timetable
+    pro2_statements = [
+        "ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS class_level TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS demo_date DATE",
+        """
+        DO $$
+        DECLARE
+            constraint_row RECORD;
+        BEGIN
+            FOR constraint_row IN
+                SELECT conname
+                FROM pg_constraint
+                WHERE conrelid = 'enquiries'::regclass
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) ILIKE '%status%'
+            LOOP
+                EXECUTE format(
+                    'ALTER TABLE enquiries DROP CONSTRAINT %I',
+                    constraint_row.conname
+                );
+            END LOOP;
+
+            ALTER TABLE enquiries
+                ADD CONSTRAINT enquiries_status_check
+                CHECK (status IN ('new', 'demo_scheduled', 'follow_up', 'converted', 'lost', 'closed'));
+        END $$
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS batch_timetable_slots (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+            batch_id UUID NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+            day_of_week VARCHAR(8) NOT NULL,
+            start_time VARCHAR(16) NOT NULL,
+            end_time VARCHAR(16) NOT NULL,
+            subject VARCHAR(80) NOT NULL DEFAULT '',
+            teacher_name VARCHAR(120) NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            CONSTRAINT batch_timetable_day_check CHECK (
+                day_of_week IN ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+            )
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_batch_timetable_inst_batch_day "
+            "ON batch_timetable_slots (institute_id, batch_id, day_of_week, start_time)"
+        ),
+        "DROP TRIGGER IF EXISTS trg_batch_timetable_slots_updated_at ON batch_timetable_slots",
+        """
+        CREATE TRIGGER trg_batch_timetable_slots_updated_at
+            BEFORE UPDATE ON batch_timetable_slots
+            FOR EACH ROW
+            EXECUTE FUNCTION set_updated_at()
+        """,
+        "ALTER TABLE batch_timetable_slots ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE batch_timetable_slots FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS batch_timetable_slots_tenant_policy ON batch_timetable_slots",
+        """
+        CREATE POLICY batch_timetable_slots_tenant_policy
+            ON batch_timetable_slots
+            FOR ALL
+            USING (
+                institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid
+                OR EXISTS (
+                    SELECT 1
+                    FROM batch_enrollments AS be
+                    JOIN students AS s ON s.id = be.student_id
+                    WHERE be.batch_id = batch_timetable_slots.batch_id
+                      AND (
+                          s.user_id = NULLIF(current_setting('app.user_id', TRUE), '')::uuid
+                          OR s.phone_e164 = NULLIF(current_setting('app.user_phone', TRUE), '')
+                      )
+                )
+            )
+            WITH CHECK (
+                institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid
+            )
+        """,
+    ]
+    for sql in pro2_statements:
+        try:
+            async with db_manager.session_factory() as pro2_session:
+                async with pro2_session.begin():
+                    await pro2_session.execute(text(sql))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not apply Pro Sprint 2 schema statement: %s", exc)
+
 
 def create_database_manager(settings: Settings) -> DatabaseManager | None:
     """Create a DatabaseManager when DATABASE_URL is configured."""

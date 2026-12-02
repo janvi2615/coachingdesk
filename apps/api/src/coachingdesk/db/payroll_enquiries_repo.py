@@ -79,8 +79,10 @@ class EnquiryRow:
     institute_id: UUID
     student_name: str
     parent_phone: str
+    class_level: str
     interested_batch_id: UUID | None
     interested_batch_name: str
+    demo_date: date | None
     follow_up_date: date | None
     status: str
     notes: str
@@ -680,8 +682,10 @@ async def list_enquiries(
             institute_id=enq.institute_id,
             student_name=enq.student_name,
             parent_phone=enq.parent_phone,
+            class_level=enq.class_level or "",
             interested_batch_id=enq.interested_batch_id,
             interested_batch_name=batch_name or "",
+            demo_date=enq.demo_date,
             follow_up_date=enq.follow_up_date,
             status=enq.status,
             notes=enq.notes,
@@ -698,7 +702,9 @@ async def create_enquiry(
     institute_id: UUID,
     student_name: str,
     parent_phone: str,
+    class_level: str = "",
     interested_batch_id: UUID | None,
+    demo_date: date | None = None,
     follow_up_date: date | None,
     enquiry_status: str,
     notes: str,
@@ -730,7 +736,9 @@ async def create_enquiry(
         institute_id=institute_id,
         student_name=cleaned_name,
         parent_phone=cleaned_phone,
+        class_level=class_level.strip()[:80],
         interested_batch_id=interested_batch_id,
+        demo_date=demo_date,
         follow_up_date=follow_up_date,
         status=enquiry_status,
         notes=notes.strip()[:1000],
@@ -746,8 +754,10 @@ async def create_enquiry(
         institute_id=enq.institute_id,
         student_name=enq.student_name,
         parent_phone=enq.parent_phone,
+        class_level=enq.class_level,
         interested_batch_id=enq.interested_batch_id,
         interested_batch_name=batch_name,
+        demo_date=enq.demo_date,
         follow_up_date=enq.follow_up_date,
         status=enq.status,
         notes=enq.notes,
@@ -763,8 +773,11 @@ async def update_enquiry(
     enquiry_id: UUID,
     student_name: str | None = None,
     parent_phone: str | None = None,
+    class_level: str | None = None,
     interested_batch_id: UUID | None = None,
     clear_interested_batch: bool = False,
+    demo_date: date | None = None,
+    clear_demo_date: bool = False,
     follow_up_date: date | None = None,
     clear_follow_up_date: bool = False,
     enquiry_status: str | None = None,
@@ -787,6 +800,9 @@ async def update_enquiry(
     if parent_phone is not None:
         enq.parent_phone = normalize_phone_e164(parent_phone) if parent_phone.strip() else ""
 
+    if class_level is not None:
+        enq.class_level = class_level.strip()[:80]
+
     if clear_interested_batch:
         enq.interested_batch_id = None
     elif interested_batch_id is not None:
@@ -802,6 +818,11 @@ async def update_enquiry(
         if batch is None:
             raise NotFoundError("Interested batch not found in this institute")
         enq.interested_batch_id = interested_batch_id
+
+    if clear_demo_date:
+        enq.demo_date = None
+    elif demo_date is not None:
+        enq.demo_date = demo_date
 
     if clear_follow_up_date:
         enq.follow_up_date = None
@@ -829,8 +850,10 @@ async def update_enquiry(
         institute_id=enq.institute_id,
         student_name=enq.student_name,
         parent_phone=enq.parent_phone,
+        class_level=enq.class_level,
         interested_batch_id=enq.interested_batch_id,
         interested_batch_name=batch_name,
+        demo_date=enq.demo_date,
         follow_up_date=enq.follow_up_date,
         status=enq.status,
         notes=enq.notes,
