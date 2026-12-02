@@ -99,6 +99,48 @@ def _parse_month_bounds(payroll_month: str) -> tuple[date, date, int]:
     return start_date, end_date, days_in_month
 
 
+async def _build_staff_candidate_ids_map(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    staff_members: list[StaffMemberRecord],
+) -> dict[UUID, list[UUID]]:
+    """Map each staff member's primary ID to all linked IDs (member.id, user_id, StaffInvite.id)."""
+    invites_stmt = select(StaffInvite).where(
+        StaffInvite.institute_id == institute_id,
+        StaffInvite.role != "owner",
+    )
+    invites = (await session.execute(invites_stmt)).scalars().all()
+
+    invites_by_email: dict[str, list[UUID]] = {}
+    invites_by_phone: dict[str, list[UUID]] = {}
+    for inv in invites:
+        inv_email = (inv.email or "").strip().lower()
+        if inv_email:
+            invites_by_email.setdefault(inv_email, []).append(inv.id)
+        inv_phone = _safe_normalize_phone(inv.phone_e164)
+        if inv_phone:
+            invites_by_phone.setdefault(inv_phone, []).append(inv.id)
+
+    mapping: dict[UUID, list[UUID]] = {}
+    for member in staff_members:
+        ids: list[UUID] = [member.id]
+        if member.user_id is not None and member.user_id not in ids:
+            ids.append(member.user_id)
+        m_email = (member.email or "").strip().lower()
+        if m_email:
+            for inv_id in invites_by_email.get(m_email, ()):
+                if inv_id not in ids:
+                    ids.append(inv_id)
+        m_phone = _safe_normalize_phone(member.phone_e164)
+        if m_phone:
+            for inv_id in invites_by_phone.get(m_phone, ()):
+                if inv_id not in ids:
+                    ids.append(inv_id)
+        mapping[member.id] = ids
+    return mapping
+
+
 async def get_staff_attendance_for_date(
     session: AsyncSession,
     *,
@@ -108,16 +150,30 @@ async def get_staff_attendance_for_date(
     staff_members = [
         m for m in await list_institute_staff(session, institute_id) if m.role != "owner"
     ]
-    records_stmt = select(StaffAttendanceRecord).where(
-        StaffAttendanceRecord.institute_id == institute_id,
-        StaffAttendanceRecord.attendance_date == attendance_date,
+    candidate_map = await _build_staff_candidate_ids_map(
+        session,
+        institute_id=institute_id,
+        staff_members=staff_members,
+    )
+    records_stmt = (
+        select(StaffAttendanceRecord)
+        .where(
+            StaffAttendanceRecord.institute_id == institute_id,
+            StaffAttendanceRecord.attendance_date == attendance_date,
+        )
+        .order_by(StaffAttendanceRecord.updated_at.desc())
     )
     records = (await session.execute(records_stmt)).scalars().all()
-    by_staff = {r.staff_id: r for r in records}
+    by_staff: dict[UUID, StaffAttendanceRecord] = {}
+    for r in records:
+        by_staff.setdefault(r.staff_id, r)
 
     rows: list[StaffDailyAttendanceRow] = []
     for member in staff_members:
-        rec = by_staff.get(member.id)
+        rec = next(
+            (by_staff[cid] for cid in candidate_map.get(member.id, [member.id]) if cid in by_staff),
+            None,
+        )
         rows.append(
             StaffDailyAttendanceRow(
                 staff_id=member.id,
@@ -390,47 +446,73 @@ async def get_monthly_payroll_ledger(
     staff_members = [
         m for m in await list_institute_staff(session, institute_id) if m.role != "owner"
     ]
-
-    comp_stmt = select(StaffCompensationProfile).where(
-        StaffCompensationProfile.institute_id == institute_id,
+    candidate_map = await _build_staff_candidate_ids_map(
+        session,
+        institute_id=institute_id,
+        staff_members=staff_members,
     )
-    comp_by_staff = {
-        c.staff_id: c for c in (await session.execute(comp_stmt)).scalars().all()
-    }
 
-    att_stmt = select(StaffAttendanceRecord).where(
-        StaffAttendanceRecord.institute_id == institute_id,
-        StaffAttendanceRecord.attendance_date >= start_date,
-        StaffAttendanceRecord.attendance_date <= end_date,
+    comp_stmt = (
+        select(StaffCompensationProfile)
+        .where(StaffCompensationProfile.institute_id == institute_id)
+        .order_by(StaffCompensationProfile.updated_at.desc())
+    )
+    comp_by_staff: dict[UUID, StaffCompensationProfile] = {}
+    for c in (await session.execute(comp_stmt)).scalars().all():
+        comp_by_staff.setdefault(c.staff_id, c)
+
+    att_stmt = (
+        select(StaffAttendanceRecord)
+        .where(
+            StaffAttendanceRecord.institute_id == institute_id,
+            StaffAttendanceRecord.attendance_date >= start_date,
+            StaffAttendanceRecord.attendance_date <= end_date,
+        )
+        .order_by(StaffAttendanceRecord.updated_at.desc())
     )
     att_rows = (await session.execute(att_stmt)).scalars().all()
     att_by_staff: dict[UUID, list[StaffAttendanceRecord]] = {}
     for row in att_rows:
         att_by_staff.setdefault(row.staff_id, []).append(row)
 
-    pay_stmt = select(StaffPayrollRecord).where(
-        StaffPayrollRecord.institute_id == institute_id,
-        StaffPayrollRecord.payroll_month == payroll_month,
-    )
-    pay_by_staff = {
-        p.staff_id: p for p in (await session.execute(pay_stmt)).scalars().all()
-    }
-
-    return [
-        _compute_staff_payroll_row(
-            staff_id=member.id,
-            full_name=member.full_name,
-            role=member.role,
-            email=member.email,
-            phone_e164=member.phone_e164,
-            payroll_month=payroll_month,
-            days_in_month=days_in_month,
-            comp=comp_by_staff.get(member.id),
-            member_att=att_by_staff.get(member.id, []),
-            pay_rec=pay_by_staff.get(member.id),
+    pay_stmt = (
+        select(StaffPayrollRecord)
+        .where(
+            StaffPayrollRecord.institute_id == institute_id,
+            StaffPayrollRecord.payroll_month == payroll_month,
         )
-        for member in staff_members
-    ]
+        .order_by(StaffPayrollRecord.updated_at.desc())
+    )
+    pay_by_staff: dict[UUID, StaffPayrollRecord] = {}
+    for p in (await session.execute(pay_stmt)).scalars().all():
+        pay_by_staff.setdefault(p.staff_id, p)
+
+    rows: list[StaffPayrollRow] = []
+    for member in staff_members:
+        cids = candidate_map.get(member.id, [member.id])
+        comp = next((comp_by_staff[cid] for cid in cids if cid in comp_by_staff), None)
+        pay_rec = next((pay_by_staff[cid] for cid in cids if cid in pay_by_staff), None)
+
+        att_by_date: dict[date, StaffAttendanceRecord] = {}
+        for cid in cids:
+            for att_rec in att_by_staff.get(cid, ()):
+                att_by_date.setdefault(att_rec.attendance_date, att_rec)
+
+        rows.append(
+            _compute_staff_payroll_row(
+                staff_id=member.id,
+                full_name=member.full_name,
+                role=member.role,
+                email=member.email,
+                phone_e164=member.phone_e164,
+                payroll_month=payroll_month,
+                days_in_month=days_in_month,
+                comp=comp,
+                member_att=list(att_by_date.values()),
+                pay_rec=pay_rec,
+            )
+        )
+    return rows
 
 
 def _safe_normalize_phone(raw_phone: str | None) -> str | None:

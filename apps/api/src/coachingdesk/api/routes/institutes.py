@@ -71,6 +71,11 @@ async def create_institute(
     session: Annotated[AsyncSession, Depends(get_user_db_session)],
 ) -> CreateInstituteResponse:
     """Create a new coaching institute and make the signed-in user its owner."""
+    if current_user.role == "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student accounts cannot create institutes",
+        )
     resolved_slug = payload.slug or _slugify(payload.name)
     if len(resolved_slug) < 2 or not _SLUG_PATTERN.match(resolved_slug):
         raise HTTPException(
