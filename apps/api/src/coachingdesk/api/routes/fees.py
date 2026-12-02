@@ -35,7 +35,7 @@ from coachingdesk.db.stage4_repo import (
 router = APIRouter(prefix="/v1/fees", tags=["fees"])
 public_fees_router = APIRouter(prefix="/v1/public/fees", tags=["public-fees"])
 
-FeeStatus = Literal["pending", "verification_pending", "paid"]
+FeeStatus = Literal["pending", "partial", "verification_pending", "paid"]
 PaymentMode = Literal["", "upi", "cash", "bank"]
 _UPI_RE = re.compile(r"^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$")
 
@@ -95,6 +95,9 @@ class StudentFeeItem(BaseModel):
     fee_label: str
     billing_month: str
     amount: float
+    paid_amount: float = 0.0
+    discount_amount: float = 0.0
+    remaining_due: float = 0.0
     due_date: date
     status: FeeStatus
     paid_at: datetime | None = None
@@ -173,8 +176,10 @@ class BulkCreateFeeResponse(BaseModel):
 
 
 class UpdateFeeStatusRequest(BaseModel):
-    status: FeeStatus
+    status: FeeStatus = "paid"
     payment_mode: PaymentMode = "upi"
+    paid_amount_now: float | None = Field(default=None, ge=0, le=500000)
+    discount_amount: float | None = Field(default=None, ge=0, le=500000)
 
 
 class GenerateMonthlyFeesRequest(BaseModel):
@@ -216,6 +221,9 @@ def _to_fee_item(r) -> StudentFeeItem:  # noqa: ANN001
         fee_label=r.fee_label,
         billing_month=r.billing_month,
         amount=r.amount,
+        paid_amount=float(getattr(r, "paid_amount", 0.0) or 0.0),
+        discount_amount=float(getattr(r, "discount_amount", 0.0) or 0.0),
+        remaining_due=float(getattr(r, "remaining_due", 0.0) or 0.0),
         due_date=r.due_date,
         status=r.status,  # type: ignore[arg-type]
         paid_at=r.paid_at,
@@ -303,37 +311,39 @@ async def list_fees(
 
     fee_records = await list_institute_fees(session, institute_id=ctx.institute_id)
 
-    total_collected = round(sum(f.amount for f in fee_records if f.status == "paid"), 2)
+    total_collected = round(sum(f.paid_amount for f in fee_records), 2)
     upi_collected = round(
         sum(
-            f.amount
+            f.paid_amount
             for f in fee_records
-            if f.status == "paid" and (f.payment_mode or "upi").lower() == "upi"
+            if f.paid_amount > 0 and (f.payment_mode or "upi").lower() == "upi"
         ),
         2,
     )
     cash_collected = round(
         sum(
-            f.amount
+            f.paid_amount
             for f in fee_records
-            if f.status == "paid" and (f.payment_mode or "").lower() == "cash"
+            if f.paid_amount > 0 and (f.payment_mode or "").lower() == "cash"
         ),
         2,
     )
     bank_collected = round(
         sum(
-            f.amount
+            f.paid_amount
             for f in fee_records
-            if f.status == "paid" and (f.payment_mode or "").lower() == "bank"
+            if f.paid_amount > 0 and (f.payment_mode or "").lower() == "bank"
         ),
         2,
     )
-    total_pending = round(sum(f.amount for f in fee_records if f.status != "paid"), 2)
+    total_pending = round(
+        sum(f.remaining_due for f in fee_records if f.status != "paid"), 2
+    )
     paid_count = sum(1 for f in fee_records if f.status == "paid")
     verification_pending_count = sum(
         1 for f in fee_records if f.status == "verification_pending"
     )
-    pending_count = sum(1 for f in fee_records if f.status == "pending")
+    pending_count = sum(1 for f in fee_records if f.status in ("pending", "partial"))
 
     return FeesListResponse(
         settings=_to_settings_item(settings_rec),
@@ -454,6 +464,8 @@ async def patch_fee_status(
             fee_id=fee_id,
             status=payload.status,
             payment_mode=payload.payment_mode,
+            paid_amount_now=payload.paid_amount_now,
+            discount_amount=payload.discount_amount,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

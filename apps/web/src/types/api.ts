@@ -323,7 +323,7 @@ export type StudentOverviewResponse = {
   portal_unavailable?: boolean;
 };
 
-export type FeeStatus = "pending" | "verification_pending" | "paid";
+export type FeeStatus = "pending" | "partial" | "verification_pending" | "paid";
 export type PaymentMode = "" | "upi" | "cash" | "bank";
 
 export interface FeeSettingsItem {
@@ -368,6 +368,9 @@ export interface StudentFeeItem {
   fee_label: string;
   billing_month: string;
   amount: number;
+  paid_amount?: number;
+  discount_amount?: number;
+  remaining_due?: number;
   due_date: string;
   status: FeeStatus;
   paid_at: string | null;
@@ -496,6 +499,9 @@ export interface CreateFeePayload {
   fee_label: string;
   billing_month: string;
   amount: number;
+  paid_amount?: number;
+  discount_amount?: number;
+  remaining_due?: number;
   due_date: string;
   status?: FeeStatus;
   payment_mode?: PaymentMode;
@@ -507,6 +513,9 @@ export interface CreateBulkBatchFeePayload {
   fee_label: string;
   billing_month: string;
   amount: number;
+  paid_amount?: number;
+  discount_amount?: number;
+  remaining_due?: number;
   due_date: string;
   notes?: string;
 }
@@ -523,6 +532,9 @@ export interface StudentPortalFeeItem {
   fee_label: string;
   billing_month: string;
   amount: number;
+  paid_amount?: number;
+  discount_amount?: number;
+  remaining_due?: number;
   due_date: string;
   status: FeeStatus;
   paid_at: string | null;

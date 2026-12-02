@@ -76,6 +76,9 @@ class StudentFeeRecord:
     receipt_number: str
     notes: str
     created_at: datetime
+    paid_amount: float = 0.0
+    discount_amount: float = 0.0
+    remaining_due: float = 0.0
     utr_number: str = ""
     payment_proof_url: str = ""
     proof_submitted_at: datetime | None = None
@@ -250,6 +253,12 @@ def _to_fee_record(
     student: Student,
     batch_names: list[str] | None = None,
 ) -> StudentFeeRecord:
+    amt = float(fee.amount)
+    disc = float(getattr(fee, "discount_amount", 0) or 0)
+    paid_amt = float(getattr(fee, "paid_amount", 0) or 0)
+    if fee.status == "paid" and paid_amt == 0 and amt > disc:
+        paid_amt = round(max(0.0, amt - disc), 2)
+    remaining = round(max(0.0, amt - disc - paid_amt), 2)
     return StudentFeeRecord(
         id=fee.id,
         institute_id=fee.institute_id,
@@ -261,7 +270,10 @@ def _to_fee_record(
         parent_phone_e164=student.parent_phone_e164,
         fee_label=fee.fee_label,
         billing_month=fee.billing_month,
-        amount=float(fee.amount),
+        amount=amt,
+        paid_amount=paid_amt,
+        discount_amount=disc,
+        remaining_due=remaining,
         due_date=fee.due_date,
         status=fee.status,
         paid_at=fee.paid_at,
@@ -269,8 +281,8 @@ def _to_fee_record(
         receipt_number=fee.receipt_number,
         notes=fee.notes,
         created_at=fee.created_at,
-        utr_number=fee.utr_number,
-        payment_proof_url=fee.payment_proof_url,
+        utr_number=fee.utr_number or "",
+        payment_proof_url=fee.payment_proof_url or "",
         proof_submitted_at=fee.proof_submitted_at,
         batch_names=list(batch_names or []),
         is_previous_session_due=bool(getattr(fee, "is_previous_session_due", False)),
@@ -332,12 +344,19 @@ async def create_student_fee(
         fee_label=fee_label.strip(),
         billing_month=billing_month.strip(),
         amount=Decimal(str(round(amount, 2))),
+        paid_amount=Decimal(str(round(amount, 2))) if is_paid else Decimal("0.00"),
+        discount_amount=Decimal("0.00"),
         due_date=due_date,
         status="paid" if is_paid else "pending",
         paid_at=now if is_paid else None,
         payment_mode=(payment_mode or ("upi" if is_paid else "")).strip(),
         receipt_number=_generate_receipt_number(now) if is_paid else "",
+        utr_number="",
+        payment_proof_url="",
+        proof_submitted_at=None,
         notes=notes.strip(),
+        is_previous_session_due=False,
+        session_label="",
         created_by_user_id=created_by_user_id,
         created_at=now,
         updated_at=now,
@@ -403,7 +422,7 @@ async def create_bulk_batch_fees(
         institute_id=institute_id,
         student_ids=[stu.id for stu in students],
     )
-    created: list[StudentFeeRecord] = []
+    created_rows: list[tuple[StudentFee, Student]] = []
     for stu in students:
         if stu.id in existing_student_ids:
             continue
@@ -414,20 +433,30 @@ async def create_bulk_batch_fees(
             fee_label=clean_label,
             billing_month=billing_month.strip(),
             amount=amount_dec,
+            paid_amount=Decimal("0.00"),
+            discount_amount=Decimal("0.00"),
             due_date=due_date,
             status="pending",
             paid_at=None,
             payment_mode="",
             receipt_number="",
+            utr_number="",
+            payment_proof_url="",
+            proof_submitted_at=None,
             notes=notes.strip(),
+            is_previous_session_due=False,
+            session_label="",
             created_by_user_id=created_by_user_id,
             created_at=now,
             updated_at=now,
         )
         session.add(fee)
-        created.append(_to_fee_record(fee, stu, batch_map.get(stu.id, [batch.name])))
+        created_rows.append((fee, stu))
     await session.flush()
-    return created
+    return [
+        _to_fee_record(fee, stu, batch_map.get(stu.id, [batch.name]))
+        for fee, stu in created_rows
+    ]
 
 
 async def generate_current_month_fees(
@@ -538,12 +567,19 @@ async def generate_current_month_fees(
             fee_label=fee_label,
             billing_month=resolved_month,
             amount=Decimal(str(round(amount_val, 2))),
+            paid_amount=Decimal("0.00"),
+            discount_amount=Decimal("0.00"),
             due_date=resolved_due_date,
             status="pending",
             paid_at=None,
             payment_mode="",
             receipt_number="",
+            utr_number="",
+            payment_proof_url="",
+            proof_submitted_at=None,
             notes="Auto-generated monthly fee",
+            is_previous_session_due=False,
+            session_label="",
             created_by_user_id=created_by_user_id,
             created_at=now,
             updated_at=now,
@@ -593,8 +629,10 @@ async def update_fee_status(
     fee_id: UUID,
     status: str,
     payment_mode: str = "",
+    paid_amount_now: float | None = None,
+    discount_amount: float | None = None,
 ) -> StudentFeeRecord:
-    """Toggle a student fee between pending and paid, managing receipt number and paid_at."""
+    """Update student fee payment status, partial payment, discount, receipt number and paid_at."""
     stmt = (
         select(StudentFee, Student)
         .join(Student, Student.id == StudentFee.student_id)
@@ -606,20 +644,72 @@ async def update_fee_status(
 
     fee, student = row
     now = datetime.now(UTC)
-    if status == "paid":
-        fee.status = "paid"
-        fee.paid_at = fee.paid_at or now
-        fee.payment_mode = (payment_mode or fee.payment_mode or "upi").strip()
-        if not fee.receipt_number:
-            fee.receipt_number = _generate_receipt_number(now)
-    else:
+
+    if status == "pending" and paid_amount_now is None and discount_amount is None:
         fee.status = "pending"
+        fee.paid_amount = Decimal("0.00")
+        fee.discount_amount = Decimal("0.00")
         fee.paid_at = None
         fee.payment_mode = ""
         fee.receipt_number = ""
         fee.utr_number = ""
         fee.payment_proof_url = ""
         fee.proof_submitted_at = None
+    elif paid_amount_now is not None or discount_amount is not None:
+        total_amount = float(fee.amount)
+        current_disc = float(getattr(fee, "discount_amount", 0) or 0)
+        resolved_disc = (
+            round(max(0.0, min(total_amount, float(discount_amount))), 2)
+            if discount_amount is not None
+            else current_disc
+        )
+        net_payable = round(max(0.0, total_amount - resolved_disc), 2)
+        current_paid = float(getattr(fee, "paid_amount", 0) or 0)
+        added_payment = round(max(0.0, float(paid_amount_now or 0)), 2)
+        new_paid = round(min(net_payable, current_paid + added_payment), 2)
+        remaining = round(max(0.0, net_payable - new_paid), 2)
+
+        fee.discount_amount = Decimal(str(resolved_disc))
+        fee.paid_amount = Decimal(str(new_paid))
+
+        if remaining <= 0.009:
+            fee.status = "paid"
+            fee.paid_at = now
+            fee.payment_mode = (payment_mode or fee.payment_mode or "upi").strip()
+            if not fee.receipt_number:
+                fee.receipt_number = _generate_receipt_number(now)
+        elif new_paid > 0:
+            fee.status = "partial"
+            fee.paid_at = now
+            fee.payment_mode = (payment_mode or fee.payment_mode or "upi").strip()
+            if not fee.receipt_number:
+                fee.receipt_number = _generate_receipt_number(now)
+        else:
+            fee.status = "pending"
+            fee.paid_at = None
+            fee.payment_mode = ""
+            fee.receipt_number = ""
+    elif status == "paid":
+        total_amount = float(fee.amount)
+        current_disc = float(getattr(fee, "discount_amount", 0) or 0)
+        net_payable = round(max(0.0, total_amount - current_disc), 2)
+        fee.status = "paid"
+        fee.paid_amount = Decimal(str(net_payable))
+        fee.paid_at = fee.paid_at or now
+        fee.payment_mode = (payment_mode or fee.payment_mode or "upi").strip()
+        if not fee.receipt_number:
+            fee.receipt_number = _generate_receipt_number(now)
+    else:
+        fee.status = "pending"
+        fee.paid_amount = Decimal("0.00")
+        fee.discount_amount = Decimal("0.00")
+        fee.paid_at = None
+        fee.payment_mode = ""
+        fee.receipt_number = ""
+        fee.utr_number = ""
+        fee.payment_proof_url = ""
+        fee.proof_submitted_at = None
+
     fee.updated_at = now
     await session.flush()
     batch_map = await _student_batch_names_map(
@@ -640,6 +730,12 @@ def _to_portal_fee_dict(
     batch_names: list[str] | None = None,
 ) -> dict[str, Any]:
     resolved_qr = inst_qr_url or (setting.upi_qr_image_url if setting else "")
+    amt = float(fee.amount)
+    disc = float(getattr(fee, "discount_amount", 0) or 0)
+    paid_amt = float(getattr(fee, "paid_amount", 0) or 0)
+    if fee.status == "paid" and paid_amt == 0 and amt > disc:
+        paid_amt = round(max(0.0, amt - disc), 2)
+    remaining = round(max(0.0, amt - disc - paid_amt), 2)
     return {
         "id": str(fee.id),
         "institute_id": str(fee.institute_id),
@@ -650,7 +746,10 @@ def _to_portal_fee_dict(
         "upi_qr_image_url": resolved_qr,
         "fee_label": fee.fee_label,
         "billing_month": fee.billing_month,
-        "amount": float(fee.amount),
+        "amount": amt,
+        "paid_amount": paid_amt,
+        "discount_amount": disc,
+        "remaining_due": remaining,
         "due_date": fee.due_date.isoformat(),
         "status": fee.status,
         "paid_at": fee.paid_at.isoformat() if fee.paid_at else None,

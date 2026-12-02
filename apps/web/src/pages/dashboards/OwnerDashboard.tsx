@@ -7,14 +7,11 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ClipboardCheck,
   Clock,
   Copy,
   CreditCard,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -31,9 +28,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
-  Printer,
   QrCode,
-  Receipt,
   RefreshCw,
   Search,
   Sparkles,
@@ -48,6 +43,7 @@ import {
 
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { EnquiriesPanel } from "../../components/EnquiriesPanel";
+import { FeePassbookPanel } from "../../components/FeePassbookPanel";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { OwnerPaywallScreen } from "../../components/OwnerPaywallScreen";
 import { OwnerStaffPayrollPanel } from "../../components/OwnerStaffPayrollPanel";
@@ -90,9 +86,6 @@ import {
 } from "../../lib/operationsClient";
 import {
   buildAbsenteeAlertMessage,
-  buildFeePaymentUrl,
-  buildFeeReceiptMessage,
-  buildFeeReminderMessage,
   buildStudentInviteMessage,
   buildTeacherInviteMessage,
   buildTeacherInviteUrl,
@@ -131,7 +124,6 @@ interface OwnerDashboardProps {
 
 type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff" | "history" | "billing";
 type ActiveModal = "batch" | "student" | "teacher" | null;
-type FeeFilter = "all" | FeeStatus;
 type BatchDetailTab = "students" | "attendance" | "marks";
 
 interface DeleteConfirmTarget {
@@ -303,11 +295,6 @@ export function OwnerDashboard({
   const [generatingMonthlyFees, setGeneratingMonthlyFees] = useState(false);
   const [savingUpi, setSavingUpi] = useState(false);
   const [upiSavedMsg, setUpiSavedMsg] = useState<string | null>(null);
-  const [feeFilter, setFeeFilter] = useState<FeeFilter>("all");
-  const [selectedFeeFolderId, setSelectedFeeFolderId] = useState<string | null>(null);
-  const [pendingBreakdownOpen, setPendingBreakdownOpen] = useState(false);
-  const [feeSearch, setFeeSearch] = useState("");
-  const [feeModeByRow, setFeeModeByRow] = useState<Record<string, PaymentMode>>({});
 
   // Add single / bulk fee form state (kept separate & clear)
   const [feeFormMode, setFeeFormMode] = useState<"none" | "single" | "bulk">("none");
@@ -491,211 +478,6 @@ export function OwnerDashboard({
     }
     return uniqueStudents.filter((s) => s.batch_ids.includes(selectedStudentFolderId));
   }, [selectedStudentFolderId, uniqueStudents, unassignedStudents]);
-
-  const computedFeeSummary = useMemo(() => {
-    let totalCollected = 0;
-    let upiCollected = 0;
-    let cashCollected = 0;
-    let bankCollected = 0;
-    let totalPending = 0;
-    let paidCount = 0;
-    let pendingCount = 0;
-    let verificationPendingCount = 0;
-    for (const f of fees) {
-      if (f.status === "paid") {
-        totalCollected += f.amount;
-        paidCount += 1;
-        const mode = (f.payment_mode || "upi").toLowerCase();
-        if (mode === "cash") {
-          cashCollected += f.amount;
-        } else if (mode === "bank") {
-          bankCollected += f.amount;
-        } else {
-          upiCollected += f.amount;
-        }
-      } else {
-        totalPending += f.amount;
-        if (f.status === "verification_pending") {
-          verificationPendingCount += 1;
-        } else {
-          pendingCount += 1;
-        }
-      }
-    }
-    if (fees.length === 0) {
-      return {
-        ...feeSummary,
-        upi_collected: feeSummary.upi_collected ?? 0,
-        cash_collected: feeSummary.cash_collected ?? 0,
-        bank_collected: feeSummary.bank_collected ?? 0,
-      };
-    }
-    return {
-      total_collected: Math.round(totalCollected * 100) / 100,
-      upi_collected: Math.round(upiCollected * 100) / 100,
-      cash_collected: Math.round(cashCollected * 100) / 100,
-      bank_collected: Math.round(bankCollected * 100) / 100,
-      total_pending: Math.round(totalPending * 100) / 100,
-      paid_count: paidCount,
-      pending_count: pendingCount,
-      verification_pending_count: verificationPendingCount,
-    };
-  }, [fees, feeSummary]);
-
-  const pendingBreakdown = useMemo(() => {
-    const unpaid = fees.filter((f) => f.status !== "paid");
-    const byBatch = new Map<string, { batchName: string; amount: number; count: number }>();
-    for (const f of unpaid) {
-      const stuBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
-        .map((id) => batchMap.get(id)?.name)
-        .filter((n): n is string => Boolean(n));
-      const names = f.batch_names && f.batch_names.length > 0 ? f.batch_names : stuBatches;
-      const label = names.length > 0 ? names.join(", ") : "Unassigned";
-      const cur = byBatch.get(label) ?? { batchName: label, amount: 0, count: 0 };
-      cur.amount = Math.round((cur.amount + f.amount) * 100) / 100;
-      cur.count += 1;
-      byBatch.set(label, cur);
-    }
-    const byStudent = new Map<
-      string,
-      { studentId: string; studentName: string; batchLabel: string; amount: number; count: number }
-    >();
-    for (const f of unpaid) {
-      const stuBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
-        .map((id) => batchMap.get(id)?.name)
-        .filter((n): n is string => Boolean(n));
-      const names = f.batch_names && f.batch_names.length > 0 ? f.batch_names : stuBatches;
-      const cur = byStudent.get(f.student_id) ?? {
-        studentId: f.student_id,
-        studentName: f.student_name,
-        batchLabel: names.join(", ") || "Unassigned",
-        amount: 0,
-        count: 0,
-      };
-      cur.amount = Math.round((cur.amount + f.amount) * 100) / 100;
-      cur.count += 1;
-      byStudent.set(f.student_id, cur);
-    }
-    return {
-      batches: Array.from(byBatch.values()).sort((a, b) => b.amount - a.amount),
-      students: Array.from(byStudent.values()).sort((a, b) => b.amount - a.amount),
-    };
-  }, [fees, studentMap, batchMap]);
-
-  const feeMatchesFolder = useMemo(() => {
-    return (f: StudentFeeItem, folderId: string): boolean => {
-      const stuBatchIds = studentMap.get(f.student_id)?.batch_ids ?? [];
-      const activeBatchIds = stuBatchIds.filter((id) => batchMap.has(id));
-      if (folderId === "unassigned") {
-        return activeBatchIds.length === 0;
-      }
-      if (activeBatchIds.includes(folderId)) {
-        return true;
-      }
-      const targetBatchName = batchMap.get(folderId)?.name;
-      return Boolean(targetBatchName && (f.batch_names ?? []).includes(targetBatchName));
-    };
-  }, [studentMap, batchMap]);
-
-  const feeFolderStats = useMemo(() => {
-    const byBatchId = new Map<
-      string,
-      {
-        totalFees: number;
-        paidStudentsCount: number;
-        pendingStudentsCount: number;
-        totalPendingAmount: number;
-      }
-    >();
-
-    for (const b of batches) {
-      const batchFees = fees.filter((f) => feeMatchesFolder(f, b.id));
-      const paidStudentIds = new Set(
-        batchFees.filter((f) => f.status === "paid").map((f) => f.student_id),
-      );
-      const pendingFees = batchFees.filter((f) => f.status !== "paid");
-      const pendingStudentIds = new Set(pendingFees.map((f) => f.student_id));
-      const totalPendingAmount = Math.round(
-        pendingFees.reduce((sum, f) => sum + f.amount, 0) * 100,
-      ) / 100;
-      byBatchId.set(b.id, {
-        totalFees: batchFees.length,
-        paidStudentsCount: paidStudentIds.size,
-        pendingStudentsCount: pendingStudentIds.size,
-        totalPendingAmount,
-      });
-    }
-
-    const unassignedFees = fees.filter((f) => feeMatchesFolder(f, "unassigned"));
-    const unassignedPaidIds = new Set(
-      unassignedFees.filter((f) => f.status === "paid").map((f) => f.student_id),
-    );
-    const unassignedPending = unassignedFees.filter((f) => f.status !== "paid");
-    const unassignedPendingIds = new Set(unassignedPending.map((f) => f.student_id));
-
-    return {
-      byBatchId,
-      unassigned: {
-        totalFees: unassignedFees.length,
-        paidStudentsCount: unassignedPaidIds.size,
-        pendingStudentsCount: unassignedPendingIds.size,
-        totalPendingAmount:
-          Math.round(unassignedPending.reduce((sum, f) => sum + f.amount, 0) * 100) / 100,
-      },
-    };
-  }, [batches, fees, feeMatchesFolder]);
-
-  const folderScopedFees = useMemo(() => {
-    if (selectedFeeFolderId === null) {
-      return fees;
-    }
-    return fees.filter((f) => feeMatchesFolder(f, selectedFeeFolderId));
-  }, [fees, selectedFeeFolderId, feeMatchesFolder]);
-
-  const folderFeeCounts = useMemo(() => {
-    let paid = 0;
-    let pending = 0;
-    let verificationPending = 0;
-    for (const f of folderScopedFees) {
-      if (f.status === "paid") {
-        paid += 1;
-      } else if (f.status === "verification_pending") {
-        verificationPending += 1;
-      } else {
-        pending += 1;
-      }
-    }
-    return {
-      all: folderScopedFees.length,
-      paid,
-      pending,
-      verificationPending,
-    };
-  }, [folderScopedFees]);
-
-  const filteredFees = useMemo(() => {
-    const q = feeSearch.trim().toLowerCase();
-    return folderScopedFees.filter((f) => {
-      if (feeFilter !== "all" && f.status !== feeFilter) {
-        return false;
-      }
-      if (!q) {
-        return true;
-      }
-      const fallbackBatches = (studentMap.get(f.student_id)?.batch_ids ?? [])
-        .map((id) => batchMap.get(id)?.name ?? "")
-        .filter(Boolean);
-      const batchText = [...(f.batch_names ?? []), ...fallbackBatches].join(" ").toLowerCase();
-      return (
-        f.student_name.toLowerCase().includes(q) ||
-        f.roll_number.toLowerCase().includes(q) ||
-        f.fee_label.toLowerCase().includes(q) ||
-        f.receipt_number.toLowerCase().includes(q) ||
-        f.utr_number.toLowerCase().includes(q) ||
-        batchText.includes(q)
-      );
-    });
-  }, [folderScopedFees, feeFilter, feeSearch, studentMap, batchMap]);
 
   const appUrl =
     getPublicEnv().publicAppUrl ||
@@ -1451,20 +1233,25 @@ export function OwnerDashboard({
     }
   }
 
-  function openSingleFeeForm() {
+  function openSingleFeeForm(preselectedStudentId?: string) {
     setFeeFormError(null);
     setError(null);
     setFeeStudentFilterBatchId("");
     setFeeStudentSearch("");
+    if (preselectedStudentId) {
+      setFeeStudentId(preselectedStudentId);
+      setFeeFormMode("single");
+    } else {
+      setFeeFormMode((prev) => (prev === "single" ? "none" : "single"));
+    }
     setFeeEntryStatus("pending");
     setFeeEntryPaymentMode("cash");
-    setFeeFormMode((prev) => (prev === "single" ? "none" : "single"));
   }
 
-  function openBulkFeeForm() {
+  function openBulkFeeForm(preselectedBatchId?: string) {
     setFeeFormError(null);
     setError(null);
-    const targetBatchId = feeBatchId || batches[0]?.id || "";
+    const targetBatchId = preselectedBatchId || feeBatchId || batches[0]?.id || "";
     if (targetBatchId) {
       setFeeBatchId(targetBatchId);
       const batchFee = batchMap.get(targetBatchId)?.monthly_fee;
@@ -1474,7 +1261,11 @@ export function OwnerDashboard({
         setFeeAmount(defaultMonthlyFee);
       }
     }
-    setFeeFormMode((prev) => (prev === "bulk" ? "none" : "bulk"));
+    if (preselectedBatchId) {
+      setFeeFormMode("bulk");
+    } else {
+      setFeeFormMode((prev) => (prev === "bulk" ? "none" : "bulk"));
+    }
   }
 
   function handleBulkBatchSelectChange(nextBatchId: string) {
@@ -1553,23 +1344,63 @@ export function OwnerDashboard({
     }
   }
 
-  async function handleToggleFeeStatus(
+  async function handleQuickCreateMonthFee(params: {
+    studentId: string;
+    feeLabel: string;
+    billingMonth: string;
+    amount: number;
+    dueDate: string;
+    notes?: string;
+  }) {
+    setError(null);
+    setFeeFormError(null);
+    try {
+      const created = await createFee(session, {
+        student_id: params.studentId,
+        fee_label: params.feeLabel,
+        billing_month: params.billingMonth,
+        amount: params.amount,
+        due_date: params.dueDate,
+        status: "pending",
+        payment_mode: "",
+        notes: params.notes ?? "",
+      });
+      setActionBanner(`Added "${created.fee_label}" to ${created.student_name}'s passbook.`);
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to add monthly fee.";
+      setError(msg);
+      setFeeFormError(msg);
+    }
+  }
+
+  async function handleCollectFee(
     fee: StudentFeeItem,
-    nextStatus: FeeStatus,
-    explicitMode?: PaymentMode,
+    params: {
+      status: FeeStatus;
+      paymentMode: PaymentMode;
+      paidAmountNow?: number;
+      discountAmount?: number;
+    },
   ) {
     setUpdatingFeeId(fee.id);
     setError(null);
     setFeeFormError(null);
     try {
-      const mode = explicitMode || feeModeByRow[fee.id] || "upi";
       const updatedFee = await updateFeeStatus(
         session,
         fee.id,
-        nextStatus,
-        nextStatus === "paid" ? mode : "",
+        params.status,
+        params.paymentMode || "upi",
+        {
+          paidAmountNow: params.paidAmountNow,
+          discountAmount: params.discountAmount,
+        },
       );
-      if (nextStatus === "paid" && updatedFee) {
+      if (
+        (updatedFee.status === "paid" || updatedFee.status === "partial") &&
+        (updatedFee.paid_amount ?? 0) > 0
+      ) {
         try {
           printFeeReceipt({
             instituteName: activeMembership.institute_name,
@@ -1584,7 +1415,10 @@ export function OwnerDashboard({
             feeLabel: updatedFee.fee_label,
             billingMonth: updatedFee.billing_month,
             amount: updatedFee.amount,
-            paymentMode: updatedFee.payment_mode || mode,
+            paidAmount: updatedFee.paid_amount,
+            discountAmount: updatedFee.discount_amount,
+            remainingDue: updatedFee.remaining_due,
+            paymentMode: updatedFee.payment_mode || params.paymentMode,
             paidAt: updatedFee.paid_at,
             dueDate: updatedFee.due_date,
             utrNumber: updatedFee.utr_number,
@@ -1594,9 +1428,11 @@ export function OwnerDashboard({
         }
       }
       setActionBanner(
-        nextStatus === "paid"
-          ? `Marked ${fee.student_name}'s fee as PAID (${mode.toUpperCase()})! Official receipt ${updatedFee?.receipt_number ?? ""} generated.`
-          : `Marked ${fee.student_name}'s fee as PENDING.`,
+        updatedFee.status === "paid"
+          ? `Marked ${fee.student_name}'s fee as PAID (${(params.paymentMode || "upi").toUpperCase()})! Receipt ${updatedFee.receipt_number ?? ""} generated.`
+          : updatedFee.status === "partial"
+            ? `Recorded partial payment for ${fee.student_name}. Remaining due: ₹${(updatedFee.remaining_due ?? 0).toLocaleString("en-IN")}.`
+            : `Updated ${fee.student_name}'s fee to PENDING.`,
       );
       await loadAll();
     } catch (err) {
@@ -1977,7 +1813,7 @@ export function OwnerDashboard({
               <button
                 type="button"
                 aria-label="Quick Collect Fee"
-                onClick={openSingleFeeForm}
+                onClick={() => openSingleFeeForm()}
                 className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 sm:p-4 text-center transition hover:bg-emerald-100/70 hover:border-emerald-300 active:scale-[0.98]"
               >
                 <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200 transition group-hover:scale-105">
@@ -2087,7 +1923,6 @@ export function OwnerDashboard({
                 aria-selected={activeTab === "fees"}
                 onClick={() => {
                   setActiveTab("fees");
-                  setSelectedFeeFolderId(null);
                   setShowMoreNav(false);
                 }}
                 className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
@@ -2917,88 +2752,6 @@ export function OwnerDashboard({
                 )}
               </form>
 
-              {/* Fee Summary Cards */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-4">
-                  <span className="text-xs font-semibold text-emerald-800">Total Collected</span>
-                  <p className="mt-1 text-2xl font-extrabold text-emerald-950">
-                    ₹{computedFeeSummary.total_collected.toLocaleString("en-IN")}
-                  </p>
-                  <p className="text-xs text-emerald-700">
-                    {computedFeeSummary.paid_count} fee(s) paid
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
-                    <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
-                      UPI: ₹{(computedFeeSummary.upi_collected ?? 0).toLocaleString("en-IN")}
-                    </span>
-                    <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
-                      Cash: ₹{(computedFeeSummary.cash_collected ?? 0).toLocaleString("en-IN")}
-                    </span>
-                    {(computedFeeSummary.bank_collected ?? 0) > 0 && (
-                      <span className="rounded-lg bg-white/90 px-2 py-0.5 text-emerald-800 ring-1 ring-emerald-200">
-                        Bank: ₹{(computedFeeSummary.bank_collected ?? 0).toLocaleString("en-IN")}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="rounded-2xl border border-amber-200/80 bg-amber-50/60 p-4">
-                  <button
-                    type="button"
-                    onClick={() => setPendingBreakdownOpen((prev) => !prev)}
-                    aria-expanded={pendingBreakdownOpen}
-                    className="flex w-full items-start justify-between gap-2 text-left"
-                  >
-                    <div>
-                      <span className="text-xs font-semibold text-amber-800">Total Pending</span>
-                      <p className="mt-1 text-2xl font-extrabold text-amber-950">
-                        ₹{computedFeeSummary.total_pending.toLocaleString("en-IN")}
-                      </p>
-                      <p className="text-xs text-amber-700">
-                        {computedFeeSummary.pending_count} pending •{" "}
-                        {computedFeeSummary.verification_pending_count} awaiting approval
-                      </p>
-                    </div>
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-900">
-                      {pendingBreakdownOpen ? "Hide" : "Breakdown"}
-                      {pendingBreakdownOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </span>
-                  </button>
-                </div>
-                <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <span className="text-xs font-semibold text-slate-600">Quick Fee Entry</span>
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-                    <button
-                      type="button"
-                      onClick={openSingleFeeForm}
-                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition sm:w-auto ${
-                        feeFormMode === "single"
-                          ? "bg-indigo-700 text-white ring-2 ring-indigo-300"
-                          : "bg-indigo-600 text-white hover:bg-indigo-700"
-                      }`}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add Student Fee
-                    </button>
-                    <button
-                      type="button"
-                      onClick={openBulkFeeForm}
-                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition sm:w-auto ${
-                        feeFormMode === "bulk"
-                          ? "border-indigo-600 bg-indigo-50 text-indigo-800 ring-2 ring-indigo-200"
-                          : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
-                      }`}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Bulk Batch Fee
-                    </button>
-                  </div>
-                </div>
-              </div>
-
               {feeFormError && (
                 <div
                   role="alert"
@@ -3249,577 +3002,28 @@ export function OwnerDashboard({
                 </form>
               )}
 
-              {/* Expandable Total Pending Breakdown */}
-              {pendingBreakdownOpen && (
-                <div className="grid grid-cols-1 gap-4 rounded-2xl border border-amber-200 bg-amber-50/40 p-4 lg:grid-cols-2">
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                      Batch-Wise Pending Breakdown
-                    </h4>
-                    {pendingBreakdown.batches.length === 0 ? (
-                      <p className="mt-2 text-xs text-slate-500">No pending dues across batches.</p>
-                    ) : (
-                      <div className="mt-2 space-y-1.5">
-                        {pendingBreakdown.batches.map((b) => (
-                          <div
-                            key={b.batchName}
-                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-white px-3 py-2 text-xs"
-                          >
-                            <span className="font-semibold text-[#0F172A]">
-                              {b.batchName}{" "}
-                              <span className="text-slate-500">({b.count} invoice(s))</span>
-                            </span>
-                            <span className="font-extrabold text-amber-800">
-                              ₹{b.amount.toLocaleString("en-IN")}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                      Student-Wise Pending Breakdown
-                    </h4>
-                    {pendingBreakdown.students.length === 0 ? (
-                      <p className="mt-2 text-xs text-slate-500">All student fees are cleared.</p>
-                    ) : (
-                      <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
-                        {pendingBreakdown.students.map((s) => (
-                          <div
-                            key={s.studentId}
-                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-white px-3 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-[#0F172A]">
-                                {s.studentName}
-                              </p>
-                              <p className="truncate text-[11px] text-slate-500">
-                                {s.batchLabel} • {s.count} pending
-                              </p>
-                            </div>
-                            <span className="shrink-0 font-extrabold text-amber-800">
-                              ₹{s.amount.toLocaleString("en-IN")}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Top Search Bar (always find any student directly across all batches) */}
-              {selectedFeeFolderId === null && (
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={feeSearch}
-                    onChange={(e) => setFeeSearch(e.target.value)}
-                    placeholder="Search student name, roll no, or fee..."
-                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-10 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
-                  />
-                  {feeSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setFeeSearch("")}
-                      aria-label="Reset fee search"
-                      className="absolute top-2.5 right-2.5 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Batch-Wise Fee Folder Cards (Default View when no folder is open & no search query) */}
-              {selectedFeeFolderId === null && !feeSearch.trim() ? (
-                batches.length === 0 && feeFolderStats.unassigned.totalFees === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500">
-                    No batches or fee records yet. Create a batch or click "Generate Current Month Fees Now" above.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {batches.map((b) => {
-                      const stats = feeFolderStats.byBatchId.get(b.id) ?? {
-                        totalFees: 0,
-                        paidStudentsCount: 0,
-                        pendingStudentsCount: 0,
-                        totalPendingAmount: 0,
-                      };
-                      return (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedFeeFolderId(b.id);
-                            setFeeFilter("all");
-                          }}
-                          className="group flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 text-left transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:shadow-xs"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-3">
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
-                                <FolderOpen className="h-5 w-5" />
-                              </div>
-                              <div className="min-w-0">
-                                <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
-                                  {b.name}
-                                </h3>
-                                <p className="truncate text-xs text-slate-500">
-                                  {b.subject || "General"}
-                                </p>
-                              </div>
-                            </div>
-                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 shadow-2xs ring-1 ring-slate-200/70">
-                              {b.monthly_fee !== undefined && b.monthly_fee !== null
-                                ? `₹${b.monthly_fee.toLocaleString("en-IN")}/mo`
-                                : "Fee not set"}
-                            </span>
-                          </div>
-
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-xs">
-                            <div className="flex items-center gap-2">
-                              <span className="rounded-md bg-emerald-100/80 px-2 py-0.5 font-bold text-emerald-800">
-                                Paid: {stats.paidStudentsCount}
-                              </span>
-                              <span className="rounded-md bg-amber-100/80 px-2 py-0.5 font-bold text-amber-800">
-                                Pending: {stats.pendingStudentsCount}
-                              </span>
-                            </div>
-                            <span className="font-extrabold text-amber-900">
-                              ₹{stats.totalPendingAmount.toLocaleString("en-IN")} pending
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-
-                    {feeFolderStats.unassigned.totalFees > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFeeFolderId("unassigned");
-                          setFeeFilter("all");
-                        }}
-                        className="group flex flex-col justify-between rounded-2xl border border-amber-200/90 bg-amber-50/50 p-4 text-left transition hover:border-amber-300 hover:bg-amber-50 hover:shadow-xs"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-3">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 transition group-hover:bg-amber-600 group-hover:text-white">
-                              <FolderOpen className="h-5 w-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <h3 className="truncate text-sm font-extrabold text-[#0F172A] sm:text-base">
-                                Unassigned / Other Fees
-                              </h3>
-                              <p className="truncate text-xs text-slate-500">
-                                Students not enrolled in an active batch
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/70 pt-2.5 text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="rounded-md bg-emerald-100/80 px-2 py-0.5 font-bold text-emerald-800">
-                              Paid: {feeFolderStats.unassigned.paidStudentsCount}
-                            </span>
-                            <span className="rounded-md bg-amber-100/80 px-2 py-0.5 font-bold text-amber-800">
-                              Pending: {feeFolderStats.unassigned.pendingStudentsCount}
-                            </span>
-                          </div>
-                          <span className="font-extrabold text-amber-900">
-                            ₹{feeFolderStats.unassigned.totalPendingAmount.toLocaleString("en-IN")} pending
-                          </span>
-                        </div>
-                      </button>
-                    )}
-                  </div>
-                )
-              ) : (
-                <>
-                  {/* Opened Batch Folder Header */}
-                  {selectedFeeFolderId !== null && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedFeeFolderId(null);
-                            setFeeFilter("all");
-                          }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] shadow-2xs transition hover:bg-slate-50"
-                        >
-                          <ArrowLeft className="h-3.5 w-3.5" />
-                          <span>Back to All Batches</span>
-                        </button>
-                        <div>
-                          <h3 className="text-sm font-extrabold text-[#0F172A] sm:text-base">
-                            {selectedFeeFolderId === "unassigned"
-                              ? "Unassigned / Other Fees"
-                              : (batchMap.get(selectedFeeFolderId)?.name ?? "Batch Fees")}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            {folderFeeCounts.all} fee record(s)
-                            {selectedFeeFolderId !== "unassigned" &&
-                            batchMap.get(selectedFeeFolderId)?.monthly_fee !== undefined &&
-                            batchMap.get(selectedFeeFolderId)?.monthly_fee !== null
-                              ? ` • ₹${batchMap.get(selectedFeeFolderId)?.monthly_fee?.toLocaleString("en-IN")}/mo`
-                              : ""}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Filter + Search */}
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-wrap gap-1.5">
-                      {(
-                        [
-                          { key: "all", label: `All (${folderFeeCounts.all})` },
-                          {
-                            key: "verification_pending",
-                            label: `Verification Pending (${folderFeeCounts.verificationPending})`,
-                          },
-                          { key: "pending", label: `Pending (${folderFeeCounts.pending})` },
-                          { key: "paid", label: `Paid (${folderFeeCounts.paid})` },
-                        ] as const
-                      ).map((item) => (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => setFeeFilter(item.key)}
-                          className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                            feeFilter === item.key
-                              ? "bg-indigo-600 text-white"
-                              : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                    {selectedFeeFolderId !== null && (
-                      <div className="relative w-full sm:w-72">
-                        <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
-                        <input
-                          type="text"
-                          value={feeSearch}
-                          onChange={(e) => setFeeSearch(e.target.value)}
-                          placeholder="Search student name, roll no, or fee..."
-                          className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-9 pl-9 text-base text-[#0F172A] focus:border-indigo-500 focus:bg-white focus:outline-none sm:text-sm"
-                        />
-                        {feeSearch && (
-                          <button
-                            type="button"
-                            onClick={() => setFeeSearch("")}
-                            aria-label="Reset fee search"
-                            className="absolute top-2.5 right-2 rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Fee Ledger Cards */}
-                  {filteredFees.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-                      No fee records found for this filter.
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                  {filteredFees.map((fee) => {
-                    const targetPhone = fee.parent_phone_e164 || fee.phone_e164;
-                    const fallbackBatches = (studentMap.get(fee.student_id)?.batch_ids ?? [])
-                      .map((id) => batchMap.get(id)?.name)
-                      .filter((name): name is string => Boolean(name));
-                    const feeBatches =
-                      fee.batch_names && fee.batch_names.length > 0
-                        ? fee.batch_names
-                        : fallbackBatches;
-                    const paymentUrl = buildFeePaymentUrl(appUrl, fee.id);
-                    const reminderUrl = buildWhatsAppUrl(
-                      targetPhone,
-                      buildFeeReminderMessage({
-                        parentName: fee.parent_name,
-                        studentName: fee.student_name,
-                        feeLabel: fee.fee_label,
-                        amount: fee.amount,
-                        dueDate: fee.due_date,
-                        instituteName: activeMembership.institute_name,
-                        upiId,
-                        paymentUrl,
-                      }),
-                    );
-                    const paidDateLabel = fee.paid_at
-                      ? fee.paid_at.slice(0, 10)
-                      : new Date().toISOString().slice(0, 10);
-                    const receiptUrl = buildWhatsAppUrl(
-                      targetPhone,
-                      buildFeeReceiptMessage({
-                        parentName: fee.parent_name,
-                        studentName: fee.student_name,
-                        batchName:
-                          feeBatches.join(", ") ||
-                          studentMap.get(fee.student_id)?.course ||
-                          "",
-                        billingMonth: fee.billing_month || fee.fee_label,
-                        feeLabel: fee.fee_label,
-                        amount: fee.amount,
-                        paidDate: paidDateLabel,
-                        paymentMode: fee.payment_mode || "upi",
-                        receiptNumber: fee.receipt_number || "PAID",
-                        instituteName: activeMembership.institute_name,
-                      }),
-                    );
-
-                    return (
-                      <article
-                        key={fee.id}
-                        className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/90 bg-slate-50/40 p-4 transition hover:border-indigo-200 hover:bg-white lg:flex-row lg:items-center"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-extrabold text-[#0F172A] sm:text-base">
-                              {fee.student_name}
-                            </span>
-                            {feeBatches.map((bName) => (
-                              <span
-                                key={bName}
-                                className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700"
-                              >
-                                {bName}
-                              </span>
-                            ))}
-                            {fee.roll_number && (
-                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                                Roll: {fee.roll_number}
-                              </span>
-                            )}
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
-                                fee.status === "paid"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : fee.status === "verification_pending"
-                                    ? "bg-indigo-100 text-indigo-800"
-                                    : "bg-amber-100 text-amber-800"
-                              }`}
-                            >
-                              {fee.status === "paid"
-                                ? "Paid"
-                                : fee.status === "verification_pending"
-                                  ? "Verification Pending"
-                                  : "Pending"}
-                            </span>
-                            {fee.status === "paid" && fee.receipt_number && (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                                <Receipt className="h-3 w-3" />
-                                {fee.receipt_number}
-                              </span>
-                            )}
-                            {fee.is_previous_session_due && fee.status !== "paid" && (
-                              <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                                Previous Session Dues{fee.session_label ? ` (${fee.session_label})` : ""}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 break-words text-xs text-slate-700 sm:text-sm">
-                            <strong className="text-[#0F172A]">
-                              ₹{fee.amount.toLocaleString("en-IN")}
-                            </strong>{" "}
-                            • {fee.fee_label} • Due: {fee.due_date}
-                          </p>
-                          <p className="mt-0.5 break-words text-[11px] text-slate-500">
-                            {targetPhone ? `Mobile: ${targetPhone}` : ""}
-                            {fee.parent_name ? ` • Parent: ${fee.parent_name}` : ""}
-                            {fee.status === "paid" && fee.paid_at
-                              ? ` • Paid on ${fee.paid_at.slice(0, 10)} (${(fee.payment_mode || "upi").toUpperCase()})`
-                              : ""}
-                          </p>
-                          {(fee.utr_number || fee.payment_proof_url) && (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                              {fee.utr_number && (
-                                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-800">
-                                  UTR: {fee.utr_number}
-                                </span>
-                              )}
-                              {fee.payment_proof_url && (
-                                <a
-                                  href={fee.payment_proof_url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-bold text-indigo-700 hover:bg-slate-50"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                  View Screenshot
-                                </a>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                          {fee.status === "verification_pending" ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={updatingFeeId === fee.id}
-                                onClick={() => void handleToggleFeeStatus(fee, "paid")}
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                              >
-                                {updatingFeeId === fee.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4" />
-                                )}
-                                {updatingFeeId === fee.id ? "Updating..." : "Approve & Mark Paid"}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={updatingFeeId === fee.id}
-                                onClick={() => void handleToggleFeeStatus(fee, "pending")}
-                                className="min-h-[44px] w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                              >
-                                Reject / Mark Pending
-                              </button>
-                            </>
-                          ) : fee.status === "pending" ? (
-                            <>
-                              <div
-                                role="group"
-                                aria-label={`Payment mode for ${fee.student_name}`}
-                                className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1"
-                              >
-                                {(
-                                  [
-                                    { value: "upi", label: "UPI" },
-                                    { value: "cash", label: "Cash" },
-                                    { value: "bank", label: "Bank" },
-                                  ] as const
-                                ).map((opt) => {
-                                  const activeMode = (feeModeByRow[fee.id] || "upi") === opt.value;
-                                  return (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      disabled={updatingFeeId === fee.id}
-                                      onClick={() =>
-                                        setFeeModeByRow((prev) => ({
-                                          ...prev,
-                                          [fee.id]: opt.value,
-                                        }))
-                                      }
-                                      className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                                        activeMode
-                                          ? "bg-indigo-600 text-white shadow-xs"
-                                          : "text-slate-600 hover:bg-white"
-                                      }`}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <button
-                                type="button"
-                                disabled={updatingFeeId === fee.id}
-                                onClick={() => void handleToggleFeeStatus(fee, "paid")}
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                              >
-                                {updatingFeeId === fee.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4" />
-                                )}
-                                {updatingFeeId === fee.id ? "Updating..." : "Mark Paid"}
-                              </button>
-                              <a
-                                href={reminderUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
-                              >
-                                <MessageCircle className="h-4 w-4" />
-                                Send Fee Reminder
-                              </a>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  printFeeReceipt({
-                                    instituteName: activeMembership.institute_name,
-                                    instituteAddress,
-                                    receiptNumber: fee.receipt_number,
-                                    studentName: fee.student_name,
-                                    rollNumber: fee.roll_number,
-                                    batchOrClass:
-                                      fee.batch_names?.join(", ") ||
-                                      studentMap.get(fee.student_id)?.course ||
-                                      "",
-                                    feeLabel: fee.fee_label,
-                                    billingMonth: fee.billing_month,
-                                    amount: fee.amount,
-                                    paymentMode: fee.payment_mode,
-                                    paidAt: fee.paid_at,
-                                    dueDate: fee.due_date,
-                                    utrNumber: fee.utr_number,
-                                  })
-                                }
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 sm:w-auto"
-                              >
-                                <Printer className="h-4 w-4" />
-                                Download Receipt (PDF)
-                              </button>
-                              <a
-                                href={receiptUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
-                              >
-                                <MessageCircle className="h-4 w-4" />
-                                WhatsApp Receipt
-                              </a>
-                              <button
-                                type="button"
-                                disabled={updatingFeeId === fee.id}
-                                onClick={() => void handleToggleFeeStatus(fee, "pending")}
-                                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                              >
-                                {updatingFeeId === fee.id && (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                )}
-                                {updatingFeeId === fee.id ? "Updating..." : "Mark Pending"}
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`Delete fee for ${fee.student_name}`}
-                            onClick={() =>
-                              setDeleteTarget({
-                                kind: "fee",
-                                id: fee.id,
-                                name: `${fee.student_name} (${fee.fee_label})`,
-                              })
-                            }
-                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                    </div>
-                  )}
-                </>
-              )}
+              <FeePassbookPanel
+                instituteName={activeMembership.institute_name}
+                instituteAddress={instituteAddress}
+                upiId={upiId}
+                appUrl={appUrl}
+                defaultMonthlyFee={Number(defaultMonthlyFee || 0)}
+                batches={batches}
+                students={uniqueStudents}
+                fees={fees}
+                updatingFeeId={updatingFeeId}
+                onOpenSingleFeeForm={openSingleFeeForm}
+                onOpenBulkFeeForm={openBulkFeeForm}
+                onQuickCreateMonthFee={handleQuickCreateMonthFee}
+                onCollectFee={handleCollectFee}
+                onRequestDeleteFee={(fee) =>
+                  setDeleteTarget({
+                    kind: "fee",
+                    id: fee.id,
+                    name: `${fee.student_name} (${fee.fee_label})`,
+                  })
+                }
+              />
             </div>
           ) : activeTab === "tests" ? (
             <div className="mt-4 md:mt-5">

@@ -435,10 +435,16 @@ export async function updateFeeStatus(
   feeId: string,
   status: FeeStatus,
   paymentMode: PaymentMode = "upi",
+  options?: {
+    paidAmountNow?: number;
+    discountAmount?: number;
+  },
 ): Promise<StudentFeeItem> {
   const res = await apiUpdateFeeStatus(requireToken(session), session.instituteId, feeId, {
     status,
     payment_mode: paymentMode,
+    ...(options?.paidAmountNow !== undefined ? { paid_amount_now: options.paidAmountNow } : {}),
+    ...(options?.discountAmount !== undefined ? { discount_amount: options.discountAmount } : {}),
   });
   return res.fee;
 }

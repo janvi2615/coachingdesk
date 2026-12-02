@@ -71,6 +71,9 @@ class StudentPortalFeeItem(BaseModel):
     fee_label: str
     billing_month: str
     amount: float
+    paid_amount: float = 0.0
+    discount_amount: float = 0.0
+    remaining_due: float = 0.0
     due_date: str
     status: str
     paid_at: str | None = None

@@ -549,7 +549,12 @@ export function apiUpdateFeeStatus(
   accessToken: string,
   instituteId: string,
   feeId: string,
-  payload: { status: FeeStatus; payment_mode: PaymentMode },
+  payload: {
+    status: FeeStatus;
+    payment_mode: PaymentMode;
+    paid_amount_now?: number;
+    discount_amount?: number;
+  },
 ) {
   return requestJson<{ fee: StudentFeeItem }>(`/v1/fees/${feeId}/status`, {
     method: "PATCH",

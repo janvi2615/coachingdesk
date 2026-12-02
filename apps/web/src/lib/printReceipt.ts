@@ -31,6 +31,9 @@ export interface FeeReceiptParams {
   feeLabel: string;
   billingMonth?: string;
   amount: number;
+  paidAmount?: number;
+  discountAmount?: number;
+  remainingDue?: number;
   paymentMode?: string;
   paidAt?: string | null;
   dueDate?: string;
@@ -48,11 +51,23 @@ export function printFeeReceipt(params: FeeReceiptParams): void {
     feeLabel,
     billingMonth,
     amount,
+    paidAmount,
+    discountAmount,
+    remainingDue,
     paymentMode,
     paidAt,
     dueDate,
     utrNumber,
   } = params;
+
+  const resolvedDiscount = Math.max(0, discountAmount ?? 0);
+  const resolvedPaid =
+    paidAmount !== undefined ? Math.max(0, paidAmount) : Math.max(0, amount - resolvedDiscount);
+  const resolvedRemaining =
+    remainingDue !== undefined
+      ? Math.max(0, remainingDue)
+      : Math.max(0, amount - resolvedDiscount - resolvedPaid);
+  const isPartial = resolvedRemaining > 0;
 
   const win = window.open("", "_blank", "width=820,height=640");
   if (!win) {
@@ -220,13 +235,20 @@ export function printFeeReceipt(params: FeeReceiptParams): void {
     <div class="amount-box">
       <div>
         <div class="amount-title">${escapeHtml(feeLabel)}</div>
-        <div class="amount-sub">Received with thanks towards coaching tuition/course fee.</div>
+        <div class="amount-sub">
+          Billed: ₹${amount.toLocaleString("en-IN")}
+          ${resolvedDiscount > 0 ? ` • Discount: ₹${resolvedDiscount.toLocaleString("en-IN")}` : ""}
+          • Balance Remaining: ₹${resolvedRemaining.toLocaleString("en-IN")}
+        </div>
       </div>
-      <div class="amount-num">₹${amount.toLocaleString("en-IN")}</div>
+      <div style="text-align:right">
+        <div class="field-label">Amount Paid</div>
+        <div class="amount-num">₹${resolvedPaid.toLocaleString("en-IN")}</div>
+      </div>
     </div>
 
     <div class="bottom">
-      <div class="paid-stamp">PAID</div>
+      <div class="paid-stamp" style="${isPartial ? "border-color:#d97706;color:#b45309;background:#fffbeb;" : ""}">${isPartial ? "PARTIAL PAID" : "PAID"}</div>
       <div class="sig">
         <strong>Authorized Digital Receipt</strong>
         Generated via ${escapeHtml(instituteName || "CoachingDesk")}

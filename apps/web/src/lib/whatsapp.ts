@@ -226,26 +226,81 @@ export function buildFeeReceiptMessage(params: {
   billingMonth?: string;
   feeLabel: string;
   amount: number;
+  paidAmount?: number;
+  discountAmount?: number;
+  remainingDue?: number;
   paidDate: string;
   paymentMode: string;
   receiptNumber: string;
   instituteName: string;
 }): string {
   const greetingName = (params.parentName ?? "").trim() || "Parent";
-  const amountText = `₹${params.amount.toLocaleString("en-IN")}`;
+  const resolvedDiscount = Math.max(0, params.discountAmount ?? 0);
+  const resolvedPaid =
+    params.paidAmount !== undefined
+      ? Math.max(0, params.paidAmount)
+      : Math.max(0, params.amount - resolvedDiscount);
+  const resolvedRemaining =
+    params.remainingDue !== undefined
+      ? Math.max(0, params.remainingDue)
+      : Math.max(0, params.amount - resolvedDiscount - resolvedPaid);
+
+  const amountText = `₹${resolvedPaid.toLocaleString("en-IN")}`;
   const modeLabel = (params.paymentMode || "upi").toUpperCase();
   const batchLine = params.batchName?.trim() ? `\nBatch: ${params.batchName.trim()}` : "";
   const monthLine = params.billingMonth?.trim() ? `\nMonth: ${params.billingMonth.trim()}` : "";
+  const discountLine =
+    resolvedDiscount > 0 ? `\nDiscount: ₹${resolvedDiscount.toLocaleString("en-IN")}` : "";
+  const balanceLine = `\nBalance Remaining: ₹${resolvedRemaining.toLocaleString("en-IN")}`;
+  const statusLabel = resolvedRemaining > 0 ? "PARTIAL PAID" : "PAID";
   return (
     `Hello ${greetingName}, thank you for your fee payment to ${params.instituteName}. Here are your fee receipt details:\n\n` +
     `Receipt No: ${params.receiptNumber || "PAID"}\n` +
     `Student: ${params.studentName}${batchLine}${monthLine}\n` +
     `Fee Details: ${params.feeLabel}\n` +
-    `Amount Paid: ${amountText}\n` +
+    `Total Fee: ₹${params.amount.toLocaleString("en-IN")}${discountLine}\n` +
+    `Amount Paid: ${amountText}${balanceLine}\n` +
     `Payment Mode: ${modeLabel}\n` +
     `Date: ${params.paidDate}\n` +
-    `Status: PAID\n\n` +
+    `Status: ${statusLabel}\n\n` +
     `Thank you!`
+  );
+}
+
+export function buildStudentFullDueSummaryMessage(params: {
+  parentName: string;
+  studentName: string;
+  batchName?: string;
+  totalPaid: number;
+  totalDiscount: number;
+  totalBalanceDue: number;
+  pendingItems: Array<{ label: string; remainingDue: number; dueDate?: string }>;
+  instituteName: string;
+}): string {
+  const greetingName = (params.parentName ?? "").trim() || "Parent";
+  const batchLine = params.batchName?.trim() ? ` (${params.batchName.trim()})` : "";
+  const itemLines =
+    params.pendingItems.length > 0
+      ? params.pendingItems
+          .map(
+            (item, idx) =>
+              `${idx + 1}. ${item.label}: ₹${item.remainingDue.toLocaleString("en-IN")}${
+                item.dueDate ? ` (Due: ${item.dueDate})` : ""
+              }`,
+          )
+          .join("\n")
+      : "No pending fee items.";
+  const discountLine =
+    params.totalDiscount > 0
+      ? `\nTotal Discount: ₹${params.totalDiscount.toLocaleString("en-IN")}`
+      : "";
+  return (
+    `Hello ${greetingName}, here is the Fee Passbook Summary from ${params.instituteName}.\n\n` +
+    `Student: ${params.studentName}${batchLine}\n` +
+    `Total Paid: ₹${params.totalPaid.toLocaleString("en-IN")}${discountLine}\n` +
+    `Total Balance Due: ₹${params.totalBalanceDue.toLocaleString("en-IN")}\n\n` +
+    `Pending Fee Details:\n${itemLines}\n\n` +
+    `Please clear the pending balance at your earliest convenience. Thank you!`
   );
 }
 

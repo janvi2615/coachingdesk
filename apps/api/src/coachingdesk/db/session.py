@@ -1802,6 +1802,40 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                     USING (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
                     WITH CHECK (institute_id = NULLIF(current_setting('app.institute_id', TRUE), '')::uuid)
                 """,
+                # Fee Passbook: Partial payment & discount support
+                (
+                    "ALTER TABLE student_fees "
+                    "ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00, "
+                    "ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00"
+                ),
+                (
+                    "UPDATE student_fees "
+                    "SET paid_amount = GREATEST(0, amount - discount_amount) "
+                    "WHERE status = 'paid' AND paid_amount = 0"
+                ),
+                """
+                DO $$
+                DECLARE
+                    constraint_row RECORD;
+                BEGIN
+                    FOR constraint_row IN
+                        SELECT conname
+                        FROM pg_constraint
+                        WHERE conrelid = 'student_fees'::regclass
+                          AND contype = 'c'
+                          AND pg_get_constraintdef(oid) ILIKE '%status%'
+                    LOOP
+                        EXECUTE format(
+                            'ALTER TABLE student_fees DROP CONSTRAINT %I',
+                            constraint_row.conname
+                        );
+                    END LOOP;
+
+                    ALTER TABLE student_fees
+                        ADD CONSTRAINT student_fees_status_check
+                        CHECK (status IN ('pending', 'partial', 'verification_pending', 'paid'));
+                END $$
+                """,
             ]
             for sql in statements:
                 await session.execute(text(sql))

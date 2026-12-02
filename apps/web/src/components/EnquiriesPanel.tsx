@@ -129,10 +129,10 @@ export function EnquiriesPanel({
     try {
       await updateEnquiry(session, enquiry.id, { status: nextStatus });
       onSuccess(`Updated ${enquiry.student_name} to ${STATUS_META[nextStatus].label}.`);
-      await onEnquiriesChanged();
       if (nextStatus === "converted" && !isEnquiryInStudentsList(enquiry, students)) {
         onConvertToAdmission(enquiry);
       }
+      await onEnquiriesChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to update enquiry status.");
     } finally {
