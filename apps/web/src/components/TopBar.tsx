@@ -3,6 +3,7 @@ import { ArrowLeftRight, Building2, GraduationCap, Loader2, LogOut } from "lucid
 
 import type { InstituteMembership } from "../types/api";
 import { InstallAppButton } from "./InstallAppButton";
+import { NotificationBell } from "./NotificationBell";
 
 interface TopBarProps {
   userEmail: string | null;
@@ -14,6 +15,8 @@ interface TopBarProps {
   switchViewLabel?: string;
   onSwitchView?: () => void;
   trialDaysRemaining?: number | null;
+  accessToken?: string | null;
+  onNotificationNavigate?: (url: string) => void;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -34,6 +37,8 @@ export function TopBar({
   switchViewLabel,
   onSwitchView,
   trialDaysRemaining,
+  accessToken,
+  onNotificationNavigate,
 }: TopBarProps) {
   const activeMembership = memberships.find((m) => m.institute_id === selectedInstituteId);
   const [signingOut, setSigningOut] = useState(false);
@@ -85,6 +90,11 @@ export function TopBar({
           <div className="hidden sm:block">
             <InstallAppButton />
           </div>
+          <NotificationBell
+            accessToken={accessToken}
+            instituteId={selectedInstituteId}
+            onNavigateUrl={onNotificationNavigate}
+          />
           {switchViewLabel && onSwitchView && (
             <button
               type="button"

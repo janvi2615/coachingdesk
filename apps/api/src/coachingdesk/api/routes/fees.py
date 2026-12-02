@@ -6,8 +6,9 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import InstituteContext, get_db_session, require_roles
@@ -16,6 +17,7 @@ from coachingdesk.api.routes.student_portal import (
     SubmitPaymentProofRequest,
     SubmitPaymentProofResponse,
 )
+from coachingdesk.db.models import Student, StudentFee
 from coachingdesk.db.operations_repo import ConflictError, NotFoundError
 from coachingdesk.db.session import set_rls_context
 from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
@@ -31,6 +33,7 @@ from coachingdesk.db.stage4_repo import (
     update_fee_status,
     upsert_fee_settings,
 )
+from coachingdesk.services.push_notifications import schedule_push_to_role, schedule_push_to_user
 
 router = APIRouter(prefix="/v1/fees", tags=["fees"])
 public_fees_router = APIRouter(prefix="/v1/public/fees", tags=["public-fees"])
@@ -450,6 +453,7 @@ async def add_bulk_batch_fees(
 async def patch_fee_status(
     fee_id: UUID,
     payload: UpdateFeeStatusRequest,
+    request: Request,
     ctx: Annotated[
         InstituteContext,
         Depends(require_roles("owner", "admin", "front_desk")),
@@ -469,6 +473,23 @@ async def patch_fee_status(
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if record.status == "paid":
+        try:
+            receipt_text = (
+                f" Receipt: {record.receipt_number}" if record.receipt_number else ""
+            )
+            schedule_push_to_user(
+                request,
+                institute_id=ctx.institute_id,
+                user_id=str(record.student_id),
+                title="Fee Payment Approved",
+                body=f"Your {record.fee_label} (₹{float(record.amount):.0f}) is verified.{receipt_text}",
+                url="/fees",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     return CreateFeeResponse(fee=_to_fee_item(record))
 
 
@@ -518,6 +539,7 @@ async def read_public_fee_payment_page(
 async def submit_public_fee_proof(
     fee_id: UUID,
     payload: SubmitPaymentProofRequest,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> SubmitPaymentProofResponse:
     """Allow parent/student to submit UTR or screenshot proof directly on shared payment page."""
@@ -539,4 +561,29 @@ async def submit_public_fee_proof(
         ) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    try:
+        student_name = (
+            await session.execute(
+                select(Student.full_name)
+                .join(StudentFee, StudentFee.student_id == Student.id)
+                .where(StudentFee.id == fee_id)
+                .limit(1)
+            )
+        ).scalar_one_or_none() or "A student"
+        inst_raw = fee_dict.get("institute_id")
+        if inst_raw:
+            amount_val = float(fee_dict.get("amount", 0))
+            fee_label = str(fee_dict.get("fee_label") or "Fee")
+            schedule_push_to_role(
+                request,
+                institute_id=UUID(str(inst_raw)),
+                roles=("owner", "admin"),
+                title="New Fee Payment Proof",
+                body=f"{student_name} submitted ₹{amount_val:.0f} proof for {fee_label}.",
+                url="/fees",
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
     return SubmitPaymentProofResponse(fee=StudentPortalFeeItem(**fee_dict))

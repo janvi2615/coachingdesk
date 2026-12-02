@@ -14,6 +14,7 @@ from coachingdesk.api.routes.health import router as health_router
 from coachingdesk.api.routes.institutes import router as institutes_router
 from coachingdesk.api.routes.me import router as me_router
 from coachingdesk.api.routes.notices import router as notices_router
+from coachingdesk.api.routes.notifications import router as notifications_router
 from coachingdesk.api.routes.staff import public_invites_router
 from coachingdesk.api.routes.staff import router as staff_router
 from coachingdesk.api.routes.staff_payroll import router as staff_payroll_router
@@ -37,6 +38,7 @@ api_router.include_router(enquiries_router)
 api_router.include_router(attendance_router)
 api_router.include_router(academics_router)
 api_router.include_router(notices_router)
+api_router.include_router(notifications_router)
 api_router.include_router(fees_router)
 api_router.include_router(public_fees_router)
 api_router.include_router(ai_papers_router)

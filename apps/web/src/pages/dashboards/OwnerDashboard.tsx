@@ -48,6 +48,7 @@ import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { OwnerPaywallScreen } from "../../components/OwnerPaywallScreen";
 import { OwnerStaffPayrollPanel } from "../../components/OwnerStaffPayrollPanel";
 import { TestsMarksPanel } from "../../components/TestsMarksPanel";
+import { PushPermissionBanner } from "../../components/PushPermissionBanner";
 import { TopBar } from "../../components/TopBar";
 import { getPublicEnv } from "../../lib/env";
 import { printFeeReceipt } from "../../lib/printReceipt";
@@ -179,7 +180,13 @@ export function OwnerDashboard({
   onSubscriptionUpdated,
   onRefreshSubscription,
 }: OwnerDashboardProps) {
-  const [activeTab, setActiveTab] = useState<OwnerTab>("batches");
+  const [activeTab, setActiveTab] = useState<OwnerTab>(() => {
+    if (typeof window !== "undefined") {
+      if (window.location.pathname === "/fees") return "fees";
+      if (window.location.pathname === "/notices") return "notices";
+    }
+    return "batches";
+  });
   const [showMoreNav, setShowMoreNav] = useState<boolean>(false);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [showRenewalModal, setShowRenewalModal] = useState<boolean>(false);
@@ -1632,10 +1639,19 @@ export function OwnerDashboard({
         switchViewLabel={onSwitchToTeacherView ? "Switch to Teacher View" : undefined}
         onSwitchView={onSwitchToTeacherView}
         trialDaysRemaining={trialDaysRemaining}
+        accessToken={accessToken}
+        onNotificationNavigate={(url) => {
+          if (url === "/fees") setActiveTab("fees");
+          else if (url === "/notices") setActiveTab("notices");
+        }}
         onSignOut={onSignOut}
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
+        <PushPermissionBanner
+          accessToken={accessToken}
+          instituteId={activeMembership.institute_id}
+        />
         {/* 3-Day Subscription Expiry Warning Banner */}
         {isSubscriptionExpiringSoon && subscriptionStatus && (
           <div

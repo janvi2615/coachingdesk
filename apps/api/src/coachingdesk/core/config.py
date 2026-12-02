@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     platform_upi_id: str = "6377850360-k6a8@ybl"
     subscription_monthly_price_inr: int = 500
     subscription_yearly_price_inr: int = 4999
+    vapid_public_key: str = ""
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str = "mailto:admin@coachingdesk.app"
 
     @property
     def super_admin_email_set(self) -> frozenset[str]:

@@ -3,18 +3,21 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_current_user, get_user_db_session
 from coachingdesk.api.routes.ai_papers import PracticeQuestionItem
 from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import AuthenticatedUser
+from coachingdesk.db.models import Student, StudentFee
 from coachingdesk.db.operations_repo import ConflictError, NotFoundError, get_student_overview
 from coachingdesk.db.stage4_repo import ValidationError as ProofValidationError
 from coachingdesk.db.stage4_repo import submit_fee_payment_proof
 from coachingdesk.db.subscriptions_repo import is_student_portal_blocked
+from coachingdesk.services.push_notifications import schedule_push_to_role
 
 router = APIRouter(prefix="/v1/student", tags=["student"])
 
@@ -199,6 +202,7 @@ async def read_student_overview(
 async def submit_student_fee_proof(
     fee_id: UUID,
     payload: SubmitPaymentProofRequest,
+    request: Request,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_user_db_session)],
 ) -> SubmitPaymentProofResponse:
@@ -239,5 +243,29 @@ async def submit_student_fee_proof(
         ) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    try:
+        student_name = (
+            await session.execute(
+                select(Student.full_name)
+                .join(StudentFee, StudentFee.student_id == Student.id)
+                .where(StudentFee.id == fee_id)
+                .limit(1)
+            )
+        ).scalar_one_or_none() or current_user.full_name or "A student"
+        inst_raw = fee_dict.get("institute_id")
+        if inst_raw:
+            amount_val = float(fee_dict.get("amount", 0))
+            fee_label = str(fee_dict.get("fee_label") or "Fee")
+            schedule_push_to_role(
+                request,
+                institute_id=UUID(str(inst_raw)),
+                roles=("owner", "admin"),
+                title="New Fee Payment Proof",
+                body=f"{student_name} submitted ₹{amount_val:.0f} proof for {fee_label}.",
+                url="/fees",
+            )
+    except Exception:  # noqa: BLE001
+        pass
 
     return SubmitPaymentProofResponse(fee=StudentPortalFeeItem(**fee_dict))

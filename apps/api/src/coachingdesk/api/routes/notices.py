@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from coachingdesk.db.operations_repo import (
     delete_notice,
     list_institute_notices,
 )
+from coachingdesk.services.push_notifications import schedule_push_to_role
 
 router = APIRouter(prefix="/v1", tags=["notices"])
 
@@ -100,6 +101,7 @@ async def get_notices(
 )
 async def post_notice(
     payload: CreateNoticeRequest,
+    request: Request,
     ctx: Annotated[
         InstituteContext,
         Depends(require_roles("owner", "admin", "faculty")),
@@ -126,6 +128,19 @@ async def post_notice(
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    try:
+        schedule_push_to_role(
+            request,
+            institute_id=ctx.institute_id,
+            roles=("student", "teacher"),
+            title=f"New Notice: {record.title}",
+            body=record.message[:140],
+            url="/notices",
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
     return CreateNoticeResponse(notice=_to_notice_item(record))
 
 

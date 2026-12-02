@@ -30,6 +30,7 @@ import {
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
+import { PushPermissionBanner } from "../../components/PushPermissionBanner";
 import { TopBar } from "../../components/TopBar";
 import { SUBSCRIPTION_EXPIRED_EVENT } from "../../lib/api";
 import {
@@ -128,7 +129,12 @@ export function TeacherDashboard({
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<TeacherTab>("attendance");
+  const [activeTab, setActiveTab] = useState<TeacherTab>(() => {
+    if (typeof window !== "undefined" && window.location.pathname === "/notices") {
+      return "notices";
+    }
+    return "attendance";
+  });
   const [loadingBatches, setLoadingBatches] = useState<boolean>(true);
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -884,10 +890,18 @@ export function TeacherDashboard({
         onSelectInstitute={onSelectInstitute}
         switchViewLabel={onSwitchToOwnerView ? "Back to Owner View" : undefined}
         onSwitchView={onSwitchToOwnerView}
+        accessToken={accessToken}
+        onNotificationNavigate={(url) => {
+          if (url === "/notices") setActiveTab("notices");
+        }}
         onSignOut={onSignOut}
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
+        <PushPermissionBanner
+          accessToken={accessToken}
+          instituteId={activeMembership.institute_id}
+        />
         {activeTab === "attendance" && (
           <>
             <section className="rounded-3xl bg-gradient-to-r from-sky-600 to-indigo-600 p-5 text-white shadow-lg shadow-sky-200/60 sm:p-8">

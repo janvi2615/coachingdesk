@@ -1836,6 +1836,27 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                         CHECK (status IN ('pending', 'partial', 'verification_pending', 'paid'));
                 END $$
                 """,
+                # Web Push Subscriptions table
+                """
+                CREATE TABLE IF NOT EXISTS push_subscriptions (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    institute_id UUID NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    endpoint TEXT NOT NULL UNIQUE,
+                    p256dh TEXT NOT NULL,
+                    auth TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """,
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_inst_role "
+                    "ON push_subscriptions (institute_id, role)"
+                ),
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user "
+                    "ON push_subscriptions (user_id)"
+                ),
             ]
             for sql in statements:
                 await session.execute(text(sql))

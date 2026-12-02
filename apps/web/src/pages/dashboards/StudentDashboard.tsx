@@ -29,6 +29,7 @@ import {
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { NOTICE_PRIORITY_META } from "../../components/NoticeBoardPanel";
 import { PortalMaintenanceScreen } from "../../components/PortalMaintenanceScreen";
+import { PushPermissionBanner } from "../../components/PushPermissionBanner";
 import { TopBar } from "../../components/TopBar";
 import { UpiPaymentPanel } from "../../components/UpiPaymentPanel";
 import {
@@ -76,7 +77,12 @@ export function StudentDashboard({
   onBackToSetup,
   onSignOut,
 }: StudentDashboardProps) {
-  const [activeTab, setActiveTab] = useState<StudentTab>("overview");
+  const [activeTab, setActiveTab] = useState<StudentTab>(() => {
+    if (typeof window !== "undefined" && window.location.pathname === "/fees") {
+      return "fees";
+    }
+    return "overview";
+  });
   const [overview, setOverview] = useState<StudentOverviewResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -259,9 +265,15 @@ export function StudentDashboard({
         onSelectInstitute={() => undefined}
         onSignOut={onSignOut}
         portalLabel="Student / Parent"
+        accessToken={accessToken}
+        onNotificationNavigate={(url) => {
+          if (url === "/fees") setActiveTab("fees");
+          else if (url === "/notices") setActiveTab("overview");
+        }}
       />
 
       <main className="mx-auto max-w-5xl space-y-4 px-3.5 py-4 sm:space-y-5 sm:px-6 sm:py-6">
+        <PushPermissionBanner accessToken={accessToken} />
         {/* Compact Sleek Student Profile Header Card */}
         <section
           aria-label="My Student Profile"
