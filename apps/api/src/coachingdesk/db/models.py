@@ -428,3 +428,85 @@ class SubscriptionPayment(Base):
     paid_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class StaffCompensationProfile(Base):
+    __tablename__ = "staff_compensation_profiles"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    staff_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    salary_type: Mapped[str] = mapped_column(String(24), nullable=False, default="fixed_monthly")
+    monthly_salary: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    per_class_rate: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    free_paid_leaves_per_month: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class StaffAttendanceRecord(Base):
+    __tablename__ = "staff_attendance_records"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    staff_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    attendance_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    classes_taken: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    marked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class StaffPayrollRecord(Base):
+    __tablename__ = "staff_payroll_records"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    staff_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    payroll_month: Mapped[str] = mapped_column(String(7), nullable=False)
+    advance_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    paid_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    payment_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    paid_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Enquiry(Base):
+    __tablename__ = "enquiries"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    institute_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    student_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    parent_phone: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    interested_batch_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("batches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    follow_up_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="new")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -1,0 +1,602 @@
+"""Database operations for Owner-only staff attendance, payroll ledger, and admission enquiries."""
+
+import calendar
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from coachingdesk.db.models import (
+    Batch,
+    Enquiry,
+    StaffAttendanceRecord,
+    StaffCompensationProfile,
+    StaffPayrollRecord,
+)
+from coachingdesk.db.operations_repo import (
+    NotFoundError,
+    ValidationError,
+    format_proper_name,
+    list_institute_staff,
+    normalize_phone_e164,
+)
+
+
+@dataclass
+class StaffDailyAttendanceRow:
+    staff_id: UUID
+    full_name: str
+    role: str
+    phone_e164: str
+    attendance_date: date
+    status: str | None
+    classes_taken: int
+    notes: str
+
+
+@dataclass
+class StaffPayrollRow:
+    staff_id: UUID
+    full_name: str
+    role: str
+    email: str
+    phone_e164: str
+    payroll_month: str
+    days_in_month: int
+    salary_type: str
+    monthly_salary: float
+    per_class_rate: float
+    free_paid_leaves_per_month: int
+    per_day_rate: float
+    present_days: int
+    absent_days: int
+    half_days: int
+    paid_leave_days: int
+    classes_taken_total: int
+    excess_absent_days: int
+    base_salary: float
+    deduction_amount: float
+    advance_paid: float
+    net_payable: float
+    status: str
+    paid_date: date | None
+    payment_mode: str
+    notes: str
+
+
+@dataclass
+class EnquiryRow:
+    id: UUID
+    institute_id: UUID
+    student_name: str
+    parent_phone: str
+    interested_batch_id: UUID | None
+    interested_batch_name: str
+    follow_up_date: date | None
+    status: str
+    notes: str
+    created_at: datetime
+    updated_at: datetime
+
+
+def _parse_month_bounds(payroll_month: str) -> tuple[date, date, int]:
+    parts = payroll_month.split("-")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValidationError("payroll_month must be in YYYY-MM format")
+    year = int(parts[0])
+    month = int(parts[1])
+    if month < 1 or month > 12 or year < 2000 or year > 2100:
+        raise ValidationError("payroll_month is out of valid range")
+    days_in_month = calendar.monthrange(year, month)[1]
+    start_date = date(year, month, 1)
+    end_date = date(year, month, days_in_month)
+    return start_date, end_date, days_in_month
+
+
+async def get_staff_attendance_for_date(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    attendance_date: date,
+) -> list[StaffDailyAttendanceRow]:
+    staff_members = [
+        m for m in await list_institute_staff(session, institute_id) if m.role != "owner"
+    ]
+    records_stmt = select(StaffAttendanceRecord).where(
+        StaffAttendanceRecord.institute_id == institute_id,
+        StaffAttendanceRecord.attendance_date == attendance_date,
+    )
+    records = (await session.execute(records_stmt)).scalars().all()
+    by_staff = {r.staff_id: r for r in records}
+
+    rows: list[StaffDailyAttendanceRow] = []
+    for member in staff_members:
+        rec = by_staff.get(member.id)
+        rows.append(
+            StaffDailyAttendanceRow(
+                staff_id=member.id,
+                full_name=member.full_name,
+                role=member.role,
+                phone_e164=member.phone_e164,
+                attendance_date=attendance_date,
+                status=rec.status if rec else None,
+                classes_taken=rec.classes_taken if rec else 1,
+                notes=rec.notes if rec else "",
+            )
+        )
+    return rows
+
+
+async def upsert_staff_attendance(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    attendance_date: date,
+    entries: list[dict[str, object]],
+    marked_by_user_id: UUID | None,
+) -> list[StaffDailyAttendanceRow]:
+    staff_members = await list_institute_staff(session, institute_id)
+    valid_staff_ids = {m.id for m in staff_members if m.role != "owner"}
+    now = datetime.now(UTC)
+
+    existing_stmt = select(StaffAttendanceRecord).where(
+        StaffAttendanceRecord.institute_id == institute_id,
+        StaffAttendanceRecord.attendance_date == attendance_date,
+    )
+    existing_rows = {
+        r.staff_id: r for r in (await session.execute(existing_stmt)).scalars().all()
+    }
+
+    for entry in entries:
+        staff_id = entry["staff_id"]
+        if not isinstance(staff_id, UUID) or staff_id not in valid_staff_ids:
+            raise NotFoundError("Staff member not found in this institute")
+        att_status = str(entry["status"])
+        classes_taken = int(entry.get("classes_taken", 1) or 0)
+        if att_status in ("absent", "paid_leave"):
+            classes_taken = 0
+        notes = str(entry.get("notes", "") or "").strip()[:500]
+
+        existing = existing_rows.get(staff_id)
+        if existing is not None:
+            existing.status = att_status
+            existing.classes_taken = classes_taken
+            existing.notes = notes
+            existing.marked_by_user_id = marked_by_user_id
+            existing.updated_at = now
+        else:
+            session.add(
+                StaffAttendanceRecord(
+                    id=uuid4(),
+                    institute_id=institute_id,
+                    staff_id=staff_id,
+                    attendance_date=attendance_date,
+                    status=att_status,
+                    classes_taken=classes_taken,
+                    notes=notes,
+                    marked_by_user_id=marked_by_user_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+    await session.flush()
+    return await get_staff_attendance_for_date(
+        session,
+        institute_id=institute_id,
+        attendance_date=attendance_date,
+    )
+
+
+async def upsert_staff_compensation(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    staff_id: UUID,
+    salary_type: str,
+    monthly_salary: float,
+    per_class_rate: float,
+    free_paid_leaves_per_month: int,
+) -> None:
+    staff_members = await list_institute_staff(session, institute_id)
+    if not any(m.id == staff_id and m.role != "owner" for m in staff_members):
+        raise NotFoundError("Staff member not found in this institute")
+
+    now = datetime.now(UTC)
+    stmt = select(StaffCompensationProfile).where(
+        StaffCompensationProfile.institute_id == institute_id,
+        StaffCompensationProfile.staff_id == staff_id,
+    )
+    existing = (await session.execute(stmt)).scalar_one_or_none()
+    if existing is not None:
+        existing.salary_type = salary_type
+        existing.monthly_salary = Decimal(str(round(monthly_salary, 2)))
+        existing.per_class_rate = Decimal(str(round(per_class_rate, 2)))
+        existing.free_paid_leaves_per_month = free_paid_leaves_per_month
+        existing.updated_at = now
+    else:
+        session.add(
+            StaffCompensationProfile(
+                id=uuid4(),
+                institute_id=institute_id,
+                staff_id=staff_id,
+                salary_type=salary_type,
+                monthly_salary=Decimal(str(round(monthly_salary, 2))),
+                per_class_rate=Decimal(str(round(per_class_rate, 2))),
+                free_paid_leaves_per_month=free_paid_leaves_per_month,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    await session.flush()
+
+
+async def upsert_staff_payroll_record(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    staff_id: UUID,
+    payroll_month: str,
+    advance_paid: float | None = None,
+    payroll_status: str | None = None,
+    paid_date: date | None = None,
+    payment_mode: str | None = None,
+    notes: str | None = None,
+    paid_by_user_id: UUID | None = None,
+) -> None:
+    _parse_month_bounds(payroll_month)
+    staff_members = await list_institute_staff(session, institute_id)
+    if not any(m.id == staff_id and m.role != "owner" for m in staff_members):
+        raise NotFoundError("Staff member not found in this institute")
+
+    now = datetime.now(UTC)
+    stmt = select(StaffPayrollRecord).where(
+        StaffPayrollRecord.institute_id == institute_id,
+        StaffPayrollRecord.staff_id == staff_id,
+        StaffPayrollRecord.payroll_month == payroll_month,
+    )
+    existing = (await session.execute(stmt)).scalar_one_or_none()
+
+    if existing is None:
+        resolved_status = payroll_status or "pending"
+        resolved_paid_date = paid_date if paid_date is not None else (date.today() if resolved_status == "paid" else None)
+        session.add(
+            StaffPayrollRecord(
+                id=uuid4(),
+                institute_id=institute_id,
+                staff_id=staff_id,
+                payroll_month=payroll_month,
+                advance_paid=Decimal(str(round(advance_paid or 0.0, 2))),
+                status=resolved_status,
+                paid_date=resolved_paid_date,
+                payment_mode=(payment_mode or "").strip().lower(),
+                notes=(notes or "").strip()[:500],
+                paid_by_user_id=paid_by_user_id if resolved_status == "paid" else None,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    else:
+        if advance_paid is not None:
+            existing.advance_paid = Decimal(str(round(advance_paid, 2)))
+        if payroll_status is not None:
+            existing.status = payroll_status
+            if payroll_status == "paid":
+                existing.paid_date = paid_date or existing.paid_date or date.today()
+                existing.paid_by_user_id = paid_by_user_id
+            else:
+                existing.paid_date = None
+                existing.paid_by_user_id = None
+        elif paid_date is not None:
+            existing.paid_date = paid_date
+        if payment_mode is not None:
+            existing.payment_mode = payment_mode.strip().lower()
+        if notes is not None:
+            existing.notes = notes.strip()[:500]
+        existing.updated_at = now
+
+    await session.flush()
+
+
+async def get_monthly_payroll_ledger(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    payroll_month: str,
+) -> list[StaffPayrollRow]:
+    start_date, end_date, days_in_month = _parse_month_bounds(payroll_month)
+    staff_members = [
+        m for m in await list_institute_staff(session, institute_id) if m.role != "owner"
+    ]
+
+    comp_stmt = select(StaffCompensationProfile).where(
+        StaffCompensationProfile.institute_id == institute_id,
+    )
+    comp_by_staff = {
+        c.staff_id: c for c in (await session.execute(comp_stmt)).scalars().all()
+    }
+
+    att_stmt = select(StaffAttendanceRecord).where(
+        StaffAttendanceRecord.institute_id == institute_id,
+        StaffAttendanceRecord.attendance_date >= start_date,
+        StaffAttendanceRecord.attendance_date <= end_date,
+    )
+    att_rows = (await session.execute(att_stmt)).scalars().all()
+    att_by_staff: dict[UUID, list[StaffAttendanceRecord]] = {}
+    for row in att_rows:
+        att_by_staff.setdefault(row.staff_id, []).append(row)
+
+    pay_stmt = select(StaffPayrollRecord).where(
+        StaffPayrollRecord.institute_id == institute_id,
+        StaffPayrollRecord.payroll_month == payroll_month,
+    )
+    pay_by_staff = {
+        p.staff_id: p for p in (await session.execute(pay_stmt)).scalars().all()
+    }
+
+    results: list[StaffPayrollRow] = []
+    for member in staff_members:
+        comp = comp_by_staff.get(member.id)
+        salary_type = comp.salary_type if comp else "fixed_monthly"
+        monthly_salary = float(comp.monthly_salary) if comp else 0.0
+        per_class_rate = float(comp.per_class_rate) if comp else 0.0
+        free_paid_leaves = int(comp.free_paid_leaves_per_month) if comp else 0
+
+        member_att = att_by_staff.get(member.id, [])
+        present_days = sum(1 for a in member_att if a.status == "present")
+        absent_days = sum(1 for a in member_att if a.status == "absent")
+        half_days = sum(1 for a in member_att if a.status == "half_day")
+        paid_leave_days = sum(1 for a in member_att if a.status == "paid_leave")
+        classes_taken_total = sum(
+            max(0, int(a.classes_taken))
+            for a in member_att
+            if a.status in ("present", "half_day")
+        )
+
+        per_day_rate = (
+            round(monthly_salary / days_in_month, 2)
+            if salary_type == "fixed_monthly" and days_in_month > 0
+            else 0.0
+        )
+        excess_absent_days = max(0, absent_days - free_paid_leaves)
+
+        if salary_type == "per_class":
+            base_salary = round(classes_taken_total * per_class_rate, 2)
+            deduction_amount = 0.0
+        else:
+            base_salary = round(monthly_salary, 2)
+            deduction_units = float(excess_absent_days) + (float(half_days) * 0.5)
+            deduction_amount = round(deduction_units * per_day_rate, 2)
+
+        pay_rec = pay_by_staff.get(member.id)
+        advance_paid = float(pay_rec.advance_paid) if pay_rec else 0.0
+        net_payable = round(base_salary - deduction_amount - advance_paid, 2)
+
+        results.append(
+            StaffPayrollRow(
+                staff_id=member.id,
+                full_name=member.full_name,
+                role=member.role,
+                email=member.email,
+                phone_e164=member.phone_e164,
+                payroll_month=payroll_month,
+                days_in_month=days_in_month,
+                salary_type=salary_type,
+                monthly_salary=monthly_salary,
+                per_class_rate=per_class_rate,
+                free_paid_leaves_per_month=free_paid_leaves,
+                per_day_rate=per_day_rate,
+                present_days=present_days,
+                absent_days=absent_days,
+                half_days=half_days,
+                paid_leave_days=paid_leave_days,
+                classes_taken_total=classes_taken_total,
+                excess_absent_days=excess_absent_days,
+                base_salary=base_salary,
+                deduction_amount=deduction_amount,
+                advance_paid=advance_paid,
+                net_payable=net_payable,
+                status=pay_rec.status if pay_rec else "pending",
+                paid_date=pay_rec.paid_date if pay_rec else None,
+                payment_mode=pay_rec.payment_mode if pay_rec else "",
+                notes=pay_rec.notes if pay_rec else "",
+            )
+        )
+
+    return results
+
+
+async def list_enquiries(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+) -> list[EnquiryRow]:
+    stmt = (
+        select(Enquiry, Batch.name)
+        .outerjoin(Batch, Enquiry.interested_batch_id == Batch.id)
+        .where(Enquiry.institute_id == institute_id)
+        .order_by(Enquiry.created_at.desc())
+    )
+    rows = (await session.execute(stmt)).all()
+    return [
+        EnquiryRow(
+            id=enq.id,
+            institute_id=enq.institute_id,
+            student_name=enq.student_name,
+            parent_phone=enq.parent_phone,
+            interested_batch_id=enq.interested_batch_id,
+            interested_batch_name=batch_name or "",
+            follow_up_date=enq.follow_up_date,
+            status=enq.status,
+            notes=enq.notes,
+            created_at=enq.created_at,
+            updated_at=enq.updated_at,
+        )
+        for enq, batch_name in rows
+    ]
+
+
+async def create_enquiry(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    student_name: str,
+    parent_phone: str,
+    interested_batch_id: UUID | None,
+    follow_up_date: date | None,
+    enquiry_status: str,
+    notes: str,
+    created_by_user_id: UUID | None,
+) -> EnquiryRow:
+    cleaned_name = format_proper_name(student_name)
+    if len(cleaned_name) < 2:
+        raise ValidationError("Student name must be at least 2 characters long")
+
+    cleaned_phone = normalize_phone_e164(parent_phone) if parent_phone.strip() else ""
+    batch_name = ""
+    if interested_batch_id is not None:
+        batch = (
+            await session.execute(
+                select(Batch).where(
+                    Batch.id == interested_batch_id,
+                    Batch.institute_id == institute_id,
+                    Batch.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if batch is None:
+            raise NotFoundError("Interested batch not found in this institute")
+        batch_name = batch.name
+
+    now = datetime.now(UTC)
+    enq = Enquiry(
+        id=uuid4(),
+        institute_id=institute_id,
+        student_name=cleaned_name,
+        parent_phone=cleaned_phone,
+        interested_batch_id=interested_batch_id,
+        follow_up_date=follow_up_date,
+        status=enquiry_status,
+        notes=notes.strip()[:1000],
+        created_by_user_id=created_by_user_id,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(enq)
+    await session.flush()
+
+    return EnquiryRow(
+        id=enq.id,
+        institute_id=enq.institute_id,
+        student_name=enq.student_name,
+        parent_phone=enq.parent_phone,
+        interested_batch_id=enq.interested_batch_id,
+        interested_batch_name=batch_name,
+        follow_up_date=enq.follow_up_date,
+        status=enq.status,
+        notes=enq.notes,
+        created_at=enq.created_at,
+        updated_at=enq.updated_at,
+    )
+
+
+async def update_enquiry(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    enquiry_id: UUID,
+    student_name: str | None = None,
+    parent_phone: str | None = None,
+    interested_batch_id: UUID | None = None,
+    clear_interested_batch: bool = False,
+    follow_up_date: date | None = None,
+    clear_follow_up_date: bool = False,
+    enquiry_status: str | None = None,
+    notes: str | None = None,
+) -> EnquiryRow:
+    stmt = select(Enquiry).where(
+        Enquiry.id == enquiry_id,
+        Enquiry.institute_id == institute_id,
+    )
+    enq = (await session.execute(stmt)).scalar_one_or_none()
+    if enq is None:
+        raise NotFoundError("Enquiry not found")
+
+    if student_name is not None:
+        cleaned = format_proper_name(student_name)
+        if len(cleaned) < 2:
+            raise ValidationError("Student name must be at least 2 characters long")
+        enq.student_name = cleaned
+
+    if parent_phone is not None:
+        enq.parent_phone = normalize_phone_e164(parent_phone) if parent_phone.strip() else ""
+
+    if clear_interested_batch:
+        enq.interested_batch_id = None
+    elif interested_batch_id is not None:
+        batch = (
+            await session.execute(
+                select(Batch).where(
+                    Batch.id == interested_batch_id,
+                    Batch.institute_id == institute_id,
+                    Batch.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if batch is None:
+            raise NotFoundError("Interested batch not found in this institute")
+        enq.interested_batch_id = interested_batch_id
+
+    if clear_follow_up_date:
+        enq.follow_up_date = None
+    elif follow_up_date is not None:
+        enq.follow_up_date = follow_up_date
+
+    if enquiry_status is not None:
+        enq.status = enquiry_status
+
+    if notes is not None:
+        enq.notes = notes.strip()[:1000]
+
+    enq.updated_at = datetime.now(UTC)
+    await session.flush()
+
+    batch_name = ""
+    if enq.interested_batch_id is not None:
+        batch = (
+            await session.execute(select(Batch.name).where(Batch.id == enq.interested_batch_id))
+        ).scalar_one_or_none()
+        batch_name = batch or ""
+
+    return EnquiryRow(
+        id=enq.id,
+        institute_id=enq.institute_id,
+        student_name=enq.student_name,
+        parent_phone=enq.parent_phone,
+        interested_batch_id=enq.interested_batch_id,
+        interested_batch_name=batch_name,
+        follow_up_date=enq.follow_up_date,
+        status=enq.status,
+        notes=enq.notes,
+        created_at=enq.created_at,
+        updated_at=enq.updated_at,
+    )
+
+
+async def delete_enquiry(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    enquiry_id: UUID,
+) -> None:
+    res = await session.execute(
+        delete(Enquiry).where(
+            Enquiry.id == enquiry_id,
+            Enquiry.institute_id == institute_id,
+        )
+    )
+    if res.rowcount == 0:
+        raise NotFoundError("Enquiry not found")

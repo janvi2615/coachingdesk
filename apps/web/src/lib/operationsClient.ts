@@ -3,12 +3,14 @@ import type {
   BatchItem,
   CreateBatchPayload,
   CreateBulkBatchFeePayload,
+  CreateEnquiryPayload,
   CreateFeePayload,
   CreateMaterialPayload,
   CreateNoticePayload,
   CreateStaffPayload,
   CreateStudentPayload,
   CreateTestPayload,
+  EnquiryItem,
   FeeSettingsItem,
   FeesListResponse,
   FeeStatus,
@@ -21,7 +23,10 @@ import type {
   PublishedPaperItem,
   PublishPaperPayload,
   SaveAttendancePayload,
+  SaveStaffAttendancePayload,
+  StaffAttendanceResponse,
   StaffMemberItem,
+  StaffPayrollLedgerResponse,
   StudentFeeItem,
   StudentItem,
   StudentOverviewResponse,
@@ -30,8 +35,11 @@ import type {
   SubmitPaymentProofPayload,
   TestItem,
   UpdateBatchPayload,
+  UpdateEnquiryPayload,
   UpdateFeeSettingsPayload,
+  UpdateStaffCompensationPayload,
   UpdateStaffPayload,
+  UpdateStaffPayrollPayload,
   UpdateStudentPayload,
 } from "../types/api";
 import {
@@ -40,12 +48,14 @@ import {
   apiCreateBatchMaterial,
   apiCreateBatchTest,
   apiCreateBulkBatchFees,
+  apiCreateEnquiry,
   apiCreateFee,
   apiCreateNotice,
   apiCreateStaff,
   apiCreateStudent,
   apiDeleteAiPaper,
   apiDeleteBatch,
+  apiDeleteEnquiry,
   apiDeleteFee,
   apiDeleteMaterial,
   apiDeleteNotice,
@@ -58,11 +68,14 @@ import {
   apiGetBatchAttendance,
   apiGetPublicFeeDetails,
   apiGetPublicInviteContext,
+  apiGetStaffAttendance,
+  apiGetStaffPayrollLedger,
   apiListAcademicHistory,
   apiListBatchAiPapers,
   apiListBatches,
   apiListBatchMaterials,
   apiListBatchTests,
+  apiListEnquiries,
   apiListFees,
   apiListNotices,
   apiListStaff,
@@ -71,12 +84,16 @@ import {
   apiPublishBatchAiPaper,
   apiSaveBatchAttendance,
   apiSaveFeeSettings,
+  apiSaveStaffAttendance,
   apiSubmitPublicFeeProof,
   apiSubmitStudentFeeProof,
   apiToggleAiPaperAnswerKey,
   apiUpdateAiPaperSchedule,
+  apiUpdateEnquiry,
   apiUpdateFeeStatus,
   apiUpdateStaff,
+  apiUpdateStaffCompensation,
+  apiUpdateStaffPayroll,
   apiUpdateStudent,
 } from "./api";
 
@@ -543,4 +560,67 @@ export async function deleteNotice(session: OperationsSession, noticeId: string)
     noticeId,
     Boolean(session.teacherMode),
   );
+}
+
+export async function getStaffAttendance(
+  session: OperationsSession,
+  dateStr: string,
+): Promise<StaffAttendanceResponse> {
+  return apiGetStaffAttendance(requireToken(session), session.instituteId, dateStr);
+}
+
+export async function saveStaffAttendance(
+  session: OperationsSession,
+  payload: SaveStaffAttendancePayload,
+): Promise<StaffAttendanceResponse> {
+  return apiSaveStaffAttendance(requireToken(session), session.instituteId, payload);
+}
+
+export async function getStaffPayrollLedger(
+  session: OperationsSession,
+  month: string,
+): Promise<StaffPayrollLedgerResponse> {
+  return apiGetStaffPayrollLedger(requireToken(session), session.instituteId, month);
+}
+
+export async function updateStaffCompensation(
+  session: OperationsSession,
+  staffId: string,
+  payload: UpdateStaffCompensationPayload,
+): Promise<void> {
+  await apiUpdateStaffCompensation(requireToken(session), session.instituteId, staffId, payload);
+}
+
+export async function updateStaffPayroll(
+  session: OperationsSession,
+  staffId: string,
+  payload: UpdateStaffPayrollPayload,
+): Promise<void> {
+  await apiUpdateStaffPayroll(requireToken(session), session.instituteId, staffId, payload);
+}
+
+export async function listEnquiries(session: OperationsSession): Promise<EnquiryItem[]> {
+  const res = await apiListEnquiries(requireToken(session), session.instituteId);
+  return res.enquiries ?? [];
+}
+
+export async function createEnquiry(
+  session: OperationsSession,
+  payload: CreateEnquiryPayload,
+): Promise<EnquiryItem> {
+  const res = await apiCreateEnquiry(requireToken(session), session.instituteId, payload);
+  return res.enquiry;
+}
+
+export async function updateEnquiry(
+  session: OperationsSession,
+  enquiryId: string,
+  payload: UpdateEnquiryPayload,
+): Promise<EnquiryItem> {
+  const res = await apiUpdateEnquiry(requireToken(session), session.instituteId, enquiryId, payload);
+  return res.enquiry;
+}
+
+export async function deleteEnquiry(session: OperationsSession, enquiryId: string): Promise<void> {
+  await apiDeleteEnquiry(requireToken(session), session.instituteId, enquiryId);
 }

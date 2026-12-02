@@ -222,6 +222,8 @@ export function buildFeeReminderMessage(params: {
 export function buildFeeReceiptMessage(params: {
   parentName: string;
   studentName: string;
+  batchName?: string;
+  billingMonth?: string;
   feeLabel: string;
   amount: number;
   paidDate: string;
@@ -232,16 +234,86 @@ export function buildFeeReceiptMessage(params: {
   const greetingName = (params.parentName ?? "").trim() || "Parent";
   const amountText = `₹${params.amount.toLocaleString("en-IN")}`;
   const modeLabel = (params.paymentMode || "upi").toUpperCase();
+  const batchLine = params.batchName?.trim() ? `\nBatch: ${params.batchName.trim()}` : "";
+  const monthLine = params.billingMonth?.trim() ? `\nMonth: ${params.billingMonth.trim()}` : "";
   return (
     `Hello ${greetingName}, thank you for your fee payment to ${params.instituteName}. Here are your fee receipt details:\n\n` +
     `Receipt No: ${params.receiptNumber || "PAID"}\n` +
-    `Student: ${params.studentName}\n` +
+    `Student: ${params.studentName}${batchLine}${monthLine}\n` +
     `Fee Details: ${params.feeLabel}\n` +
     `Amount Paid: ${amountText}\n` +
-    `Payment Date: ${params.paidDate}\n` +
     `Payment Mode: ${modeLabel}\n` +
+    `Date: ${params.paidDate}\n` +
     `Status: PAID\n\n` +
     `Thank you!`
+  );
+}
+
+export function buildNoticeBroadcastMessage(params: {
+  instituteName: string;
+  categoryLabel: string;
+  title: string;
+  dateText: string;
+  batchName?: string;
+  message: string;
+}): string {
+  const batchLine = params.batchName?.trim() ? `\nBatch: ${params.batchName.trim()}` : "\nBatch: All Batches";
+  return (
+    `*${params.instituteName || "CoachingDesk"} — ${params.categoryLabel} Notice*\n\n` +
+    `*${params.title}*\n` +
+    `Date: ${params.dateText}${batchLine}\n\n` +
+    `${params.message.trim()}\n\n` +
+    `Please take note. Thank you!`
+  );
+}
+
+export function buildEnquiryFollowUpMessage(params: {
+  studentName: string;
+  instituteName: string;
+  batchName?: string;
+}): string {
+  const batchPart = params.batchName?.trim()
+    ? ` for our *${params.batchName.trim()}* batch`
+    : "";
+  return (
+    `Hello! Warm greetings from *${params.instituteName || "CoachingDesk"}*.\n\n` +
+    `Thank you for enquiring about admission for *${params.studentName}*${batchPart}. ` +
+    `Please let us know a convenient time to schedule a demo class or share any questions you may have.`
+  );
+}
+
+export function buildSalarySlipMessage(params: {
+  instituteName: string;
+  staffName: string;
+  monthLabel: string;
+  salaryType: "fixed_monthly" | "per_class";
+  baseSalary: number;
+  presentDays: number;
+  absentDays: number;
+  halfDays: number;
+  paidLeaveDays: number;
+  deductionAmount: number;
+  advancePaid: number;
+  netPayable: number;
+  status: "pending" | "paid";
+  paidDate?: string | null;
+  paymentMode?: string;
+}): string {
+  const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+  const statusText =
+    params.status === "paid"
+      ? `PAID${params.paidDate ? ` on ${params.paidDate}` : ""}${params.paymentMode ? ` (${params.paymentMode.toUpperCase()})` : ""}`
+      : "PENDING";
+  return (
+    `*${params.instituteName || "CoachingDesk"} — Salary Slip (${params.monthLabel})*\n\n` +
+    `Staff: *${params.staffName}*\n` +
+    `Type: ${params.salaryType === "per_class" ? "Per-Class" : "Fixed Monthly"}\n` +
+    `Attendance: ${params.presentDays}P / ${params.halfDays}HD / ${params.paidLeaveDays}PL / ${params.absentDays}A\n` +
+    `Base Salary: ${fmt(params.baseSalary)}\n` +
+    `Absent/Half-Day Deduction: -${fmt(params.deductionAmount)}\n` +
+    `Advance Paid: -${fmt(params.advancePaid)}\n` +
+    `*Net Payable: ${fmt(params.netPayable)}*\n` +
+    `Status: ${statusText}`
   );
 }
 

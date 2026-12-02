@@ -47,8 +47,10 @@ import {
 } from "lucide-react";
 
 import { ConfirmationToast } from "../../components/ConfirmationToast";
+import { EnquiriesPanel } from "../../components/EnquiriesPanel";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
 import { OwnerPaywallScreen } from "../../components/OwnerPaywallScreen";
+import { OwnerStaffPayrollPanel } from "../../components/OwnerStaffPayrollPanel";
 import { TestsMarksPanel } from "../../components/TestsMarksPanel";
 import { TopBar } from "../../components/TopBar";
 import { getPublicEnv } from "../../lib/env";
@@ -73,6 +75,7 @@ import {
   listAcademicHistory,
   listBatches,
   listBatchTests,
+  listEnquiries,
   listFees,
   listNotices,
   listStaff,
@@ -80,6 +83,7 @@ import {
   promoteBatch,
   saveFeeSettings,
   updateBatch,
+  updateEnquiry,
   updateFeeStatus,
   updateStaff,
   updateStudent,
@@ -98,6 +102,7 @@ import type {
   AcademicHistoryItem,
   AttendanceEntryItem,
   BatchItem,
+  EnquiryItem,
   FeesSummary,
   FeeStatus,
   InstituteMembership,
@@ -201,6 +206,9 @@ export function OwnerDashboard({
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [students, setStudents] = useState<StudentItem[]>([]);
+  const [enquiries, setEnquiries] = useState<EnquiryItem[]>([]);
+  const [studentsSubView, setStudentsSubView] = useState<"students" | "enquiries">("students");
+  const [convertingEnquiryId, setConvertingEnquiryId] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [academicHistory, setAcademicHistory] = useState<AcademicHistoryItem[]>([]);
@@ -331,19 +339,22 @@ export function OwnerDashboard({
     }
     setError(null);
     try {
-      const [batchRows, studentRows, staffRows, feeRes, noticeRows, historyRows] = await Promise.all([
-        listBatches(session),
-        listStudents(session),
-        listStaff(session),
-        listFees(session),
-        listNotices(session).catch(() => []),
-        listAcademicHistory(session).catch(() => []),
-      ]);
+      const [batchRows, studentRows, staffRows, feeRes, noticeRows, historyRows, enquiryRows] =
+        await Promise.all([
+          listBatches(session),
+          listStudents(session),
+          listStaff(session),
+          listFees(session),
+          listNotices(session).catch(() => []),
+          listAcademicHistory(session).catch(() => []),
+          listEnquiries(session).catch(() => []),
+        ]);
       setBatches(batchRows);
       setStudents(studentRows);
       setStaff(staffRows);
       setNotices(noticeRows);
       setAcademicHistory(historyRows);
+      setEnquiries(enquiryRows);
       setFees(feeRes.fees ?? []);
       setFeeSummary(
         feeRes.summary ?? {
@@ -760,6 +771,7 @@ export function OwnerDashboard({
     setError(null);
     setModalError(null);
     setEditingStudent(null);
+    setConvertingEnquiryId(null);
     setStuName("");
     setStuPhone("");
     setStuRoll("");
@@ -776,6 +788,14 @@ export function OwnerDashboard({
     );
     setStuEditBatchIds([]);
     setActiveModal("student");
+  }
+
+  function handleConvertEnquiryToAdmission(enquiry: EnquiryItem) {
+    openStudentModal(enquiry.interested_batch_id ?? undefined);
+    setStuName(enquiry.student_name);
+    setStuPhone(enquiry.parent_phone);
+    setStuParentPhone(enquiry.parent_phone);
+    setConvertingEnquiryId(enquiry.id);
   }
 
   async function handleGenerateProgressCard(stu: StudentItem) {
@@ -1069,6 +1089,15 @@ export function OwnerDashboard({
             "Share 1-click login link, mobile number, and 4-digit PIN with the student via WhatsApp.",
           url: buildWhatsAppUrl(created.parent_phone_e164 || created.phone_e164, msg),
         });
+        if (convertingEnquiryId) {
+          try {
+            await updateEnquiry(session, convertingEnquiryId, { status: "converted" });
+          } catch {
+            // Non-blocking: student is already created
+          }
+          setConvertingEnquiryId(null);
+          setStudentsSubView("students");
+        }
       }
       setEditingStudent(null);
       setStuName("");
@@ -2457,8 +2486,49 @@ export function OwnerDashboard({
             )
           ) : activeTab === "students" ? (
             <div className="mt-4 space-y-4 md:mt-5">
-              {/* Top Global Search Bar */}
-              <div className="relative">
+              {/* Sub-view Switcher: Students vs Enquiries */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setStudentsSubView("students")}
+                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                      studentsSubView === "students"
+                        ? "bg-white text-indigo-700 shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    Students ({uniqueStudents.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStudentsSubView("enquiries")}
+                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                      studentsSubView === "enquiries"
+                        ? "bg-white text-indigo-700 shadow-2xs"
+                        : "text-slate-600 hover:text-[#0F172A]"
+                    }`}
+                  >
+                    Enquiries ({enquiries.length})
+                  </button>
+                </div>
+              </div>
+
+              {studentsSubView === "enquiries" ? (
+                <EnquiriesPanel
+                  session={session}
+                  instituteName={activeMembership.institute_name}
+                  batches={batches}
+                  enquiries={enquiries}
+                  onEnquiriesChanged={loadAll}
+                  onConvertToAdmission={handleConvertEnquiryToAdmission}
+                  onSuccess={setActionBanner}
+                  onError={setError}
+                />
+              ) : (
+                <>
+                  {/* Top Global Search Bar */}
+                  <div className="relative">
                 <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-slate-400" />
                 <input
                   type="search"
@@ -2646,6 +2716,8 @@ export function OwnerDashboard({
                     </button>
                   )}
                 </div>
+              )}
+                </>
               )}
             </div>
           ) : activeTab === "fees" ? (
@@ -3488,6 +3560,11 @@ export function OwnerDashboard({
                       buildFeeReceiptMessage({
                         parentName: fee.parent_name,
                         studentName: fee.student_name,
+                        batchName:
+                          feeBatches.join(", ") ||
+                          studentMap.get(fee.student_id)?.course ||
+                          "",
+                        billingMonth: fee.billing_month || fee.fee_label,
                         feeLabel: fee.fee_label,
                         amount: fee.amount,
                         paidDate: paidDateLabel,
@@ -3703,7 +3780,7 @@ export function OwnerDashboard({
                                 className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 sm:w-auto"
                               >
                                 <MessageCircle className="h-4 w-4" />
-                                Send Fee Receipt on WhatsApp
+                                WhatsApp Receipt
                               </a>
                               <button
                                 type="button"
@@ -3753,6 +3830,7 @@ export function OwnerDashboard({
             <div className="mt-4 md:mt-5">
               <NoticeBoardPanel
                 session={session}
+                instituteName={activeMembership.institute_name}
                 batches={batches}
                 notices={notices}
                 onNoticeCreated={(created) => setNotices((prev) => [created, ...prev])}
@@ -4179,6 +4257,14 @@ export function OwnerDashboard({
                 );
               })}
             </div>
+          )}
+          {activeTab === "staff" && activeMembership.role === "owner" && (
+            <OwnerStaffPayrollPanel
+              session={session}
+              instituteName={activeMembership.institute_name}
+              onSuccess={setActionBanner}
+              onError={setError}
+            />
           )}
         </section>
       </main>

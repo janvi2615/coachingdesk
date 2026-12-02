@@ -729,3 +729,132 @@ export interface InstituteActionResponse {
   manual_lock: boolean;
   is_blocked: boolean;
 }
+
+export type StaffAttendanceStatus = "present" | "absent" | "half_day" | "paid_leave";
+export type StaffSalaryType = "fixed_monthly" | "per_class";
+export type StaffPayrollStatus = "pending" | "paid";
+export type StaffPayrollPaymentMode = "" | "cash" | "upi" | "bank_transfer" | "cheque";
+
+export interface StaffAttendanceItem {
+  staff_id: string;
+  full_name: string;
+  role: string;
+  phone_e164: string;
+  attendance_date: string;
+  status: StaffAttendanceStatus | null;
+  classes_taken: number;
+  notes: string;
+}
+
+export interface StaffAttendanceResponse {
+  attendance_date: string;
+  entries: StaffAttendanceItem[];
+}
+
+export interface SaveStaffAttendancePayload {
+  attendance_date: string;
+  entries: {
+    staff_id: string;
+    status: StaffAttendanceStatus;
+    classes_taken?: number;
+    notes?: string;
+  }[];
+}
+
+export interface UpdateStaffCompensationPayload {
+  salary_type: StaffSalaryType;
+  monthly_salary: number;
+  per_class_rate: number;
+  free_paid_leaves_per_month: number;
+}
+
+export interface UpdateStaffPayrollPayload {
+  payroll_month: string;
+  advance_paid?: number;
+  status?: StaffPayrollStatus;
+  paid_date?: string | null;
+  payment_mode?: StaffPayrollPaymentMode;
+  notes?: string;
+}
+
+export interface StaffPayrollItem {
+  staff_id: string;
+  full_name: string;
+  role: string;
+  email: string;
+  phone_e164: string;
+  payroll_month: string;
+  days_in_month: number;
+  salary_type: StaffSalaryType;
+  monthly_salary: number;
+  per_class_rate: number;
+  free_paid_leaves_per_month: number;
+  per_day_rate: number;
+  present_days: number;
+  absent_days: number;
+  half_days: number;
+  paid_leave_days: number;
+  classes_taken_total: number;
+  excess_absent_days: number;
+  base_salary: number;
+  deduction_amount: number;
+  advance_paid: number;
+  net_payable: number;
+  status: StaffPayrollStatus;
+  paid_date: string | null;
+  payment_mode: string;
+  notes: string;
+}
+
+export interface StaffPayrollSummary {
+  payroll_month: string;
+  total_base_salary: number;
+  total_deductions: number;
+  total_advances: number;
+  total_net_payable: number;
+  total_paid: number;
+  pending_count: number;
+  paid_count: number;
+}
+
+export interface StaffPayrollLedgerResponse {
+  payroll_month: string;
+  summary: StaffPayrollSummary;
+  rows: StaffPayrollItem[];
+}
+
+export type EnquiryStatus = "new" | "demo_scheduled" | "converted" | "closed";
+
+export interface EnquiryItem {
+  id: string;
+  institute_id: string;
+  student_name: string;
+  parent_phone: string;
+  interested_batch_id: string | null;
+  interested_batch_name: string;
+  follow_up_date: string | null;
+  status: EnquiryStatus;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateEnquiryPayload {
+  student_name: string;
+  parent_phone?: string;
+  interested_batch_id?: string | null;
+  follow_up_date?: string | null;
+  status?: EnquiryStatus;
+  notes?: string;
+}
+
+export interface UpdateEnquiryPayload {
+  student_name?: string;
+  parent_phone?: string;
+  interested_batch_id?: string | null;
+  clear_interested_batch?: boolean;
+  follow_up_date?: string | null;
+  clear_follow_up_date?: boolean;
+  status?: EnquiryStatus;
+  notes?: string;
+}

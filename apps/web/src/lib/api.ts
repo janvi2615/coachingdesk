@@ -4,6 +4,7 @@ import type {
   BatchItem,
   CreateBatchPayload,
   CreateBulkBatchFeePayload,
+  CreateEnquiryPayload,
   CreateFeePayload,
   CreateInstitutePayload,
   CreateInstituteResponse,
@@ -12,6 +13,7 @@ import type {
   CreateStaffPayload,
   CreateStudentPayload,
   CreateTestPayload,
+  EnquiryItem,
   FeeSettingsItem,
   FeesListResponse,
   FeeStatus,
@@ -25,7 +27,10 @@ import type {
   PublishedPaperItem,
   PublishPaperPayload,
   SaveAttendancePayload,
+  SaveStaffAttendancePayload,
+  StaffAttendanceResponse,
   StaffMemberItem,
+  StaffPayrollLedgerResponse,
   StaffPinLoginResponse,
   StudentFeeItem,
   StudentItem,
@@ -36,8 +41,11 @@ import type {
   SubmitPaymentProofPayload,
   TestItem,
   UpdateBatchPayload,
+  UpdateEnquiryPayload,
   UpdateFeeSettingsPayload,
+  UpdateStaffCompensationPayload,
   UpdateStaffPayload,
+  UpdateStaffPayrollPayload,
   UpdateStudentPayload,
 } from "../types/api";
 import { getPublicEnv } from "./env";
@@ -687,5 +695,114 @@ export function apiDeleteNotice(
     accessToken,
     instituteId,
     teacherMode,
+  });
+}
+
+export function apiGetStaffAttendance(
+  accessToken: string,
+  instituteId: string,
+  dateStr: string,
+) {
+  return requestJson<StaffAttendanceResponse>(
+    `/v1/staff/attendance?date=${encodeURIComponent(dateStr)}`,
+    { accessToken, instituteId },
+  );
+}
+
+export function apiSaveStaffAttendance(
+  accessToken: string,
+  instituteId: string,
+  payload: SaveStaffAttendancePayload,
+) {
+  return requestJson<StaffAttendanceResponse>("/v1/staff/attendance", {
+    method: "PUT",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiGetStaffPayrollLedger(
+  accessToken: string,
+  instituteId: string,
+  month: string,
+) {
+  return requestJson<StaffPayrollLedgerResponse>(
+    `/v1/staff/payroll?month=${encodeURIComponent(month)}`,
+    { accessToken, instituteId },
+  );
+}
+
+export function apiUpdateStaffCompensation(
+  accessToken: string,
+  instituteId: string,
+  staffId: string,
+  payload: UpdateStaffCompensationPayload,
+) {
+  return requestJson<void>(`/v1/staff/${staffId}/compensation`, {
+    method: "PUT",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiUpdateStaffPayroll(
+  accessToken: string,
+  instituteId: string,
+  staffId: string,
+  payload: UpdateStaffPayrollPayload,
+) {
+  return requestJson<void>(`/v1/staff/${staffId}/payroll`, {
+    method: "PUT",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiListEnquiries(accessToken: string, instituteId: string) {
+  return requestJson<{ enquiries: EnquiryItem[] }>("/v1/enquiries", {
+    accessToken,
+    instituteId,
+  });
+}
+
+export function apiCreateEnquiry(
+  accessToken: string,
+  instituteId: string,
+  payload: CreateEnquiryPayload,
+) {
+  return requestJson<{ enquiry: EnquiryItem }>("/v1/enquiries", {
+    method: "POST",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiUpdateEnquiry(
+  accessToken: string,
+  instituteId: string,
+  enquiryId: string,
+  payload: UpdateEnquiryPayload,
+) {
+  return requestJson<{ enquiry: EnquiryItem }>(`/v1/enquiries/${enquiryId}`, {
+    method: "PATCH",
+    accessToken,
+    instituteId,
+    body: payload,
+  });
+}
+
+export function apiDeleteEnquiry(
+  accessToken: string,
+  instituteId: string,
+  enquiryId: string,
+) {
+  return requestJson<void>(`/v1/enquiries/${enquiryId}`, {
+    method: "DELETE",
+    accessToken,
+    instituteId,
   });
 }

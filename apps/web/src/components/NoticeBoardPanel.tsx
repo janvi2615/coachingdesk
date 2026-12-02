@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { BellRing, Loader2, Megaphone, Plus, Trash2 } from "lucide-react";
+import { BellRing, Loader2, Megaphone, MessageCircle, Plus, Trash2 } from "lucide-react";
 
 import { ConfirmationToast } from "./ConfirmationToast";
 import { createNotice, deleteNotice, type OperationsSession } from "../lib/operationsClient";
+import { buildNoticeBroadcastMessage } from "../lib/whatsapp";
 import type { BatchItem, NoticeItem, NoticePriority } from "../types/api";
 
 interface NoticeBoardPanelProps {
   session: OperationsSession;
+  instituteName?: string;
   batches: BatchItem[];
   notices: NoticeItem[];
   onNoticeCreated: (notice: NoticeItem) => void;
@@ -42,6 +44,7 @@ export const NOTICE_PRIORITY_META: Record<
 
 export function NoticeBoardPanel({
   session,
+  instituteName,
   batches,
   notices,
   onNoticeCreated,
@@ -265,14 +268,38 @@ export function NoticeBoardPanel({
                 <p className="mt-2.5 whitespace-pre-line text-xs leading-relaxed text-[#334155]">
                   {notice.message}
                 </p>
-                <p className="mt-3 text-[11px] font-semibold text-slate-400">
-                  {new Date(notice.created_at).toLocaleDateString("en-IN", {
-                    day: "2-digit",
-                    month: "short",
-                    year: "numeric",
-                  })}
-                  {notice.created_by_name ? ` • ${notice.created_by_name}` : ""}
-                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold text-slate-400">
+                    {new Date(notice.created_at).toLocaleDateString("en-IN", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                    })}
+                    {notice.created_by_name ? ` • ${notice.created_by_name}` : ""}
+                  </p>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      buildNoticeBroadcastMessage({
+                        instituteName: instituteName || "CoachingDesk",
+                        categoryLabel: meta.label,
+                        title: notice.title,
+                        dateText: new Date(notice.created_at).toLocaleDateString("en-IN", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric",
+                        }),
+                        batchName: notice.batch_name || "",
+                        message: notice.message,
+                      }),
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-emerald-700"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>Share on WhatsApp</span>
+                  </a>
+                </div>
               </article>
             );
           })}

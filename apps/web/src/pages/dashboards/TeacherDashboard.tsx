@@ -1777,6 +1777,7 @@ export function TeacherDashboard({
                 <div className="mt-4 md:mt-5">
                   <NoticeBoardPanel
                     session={session}
+                    instituteName={activeMembership.institute_name}
                     batches={batches}
                     notices={notices}
                     onNoticeCreated={(created) => setNotices((prev) => [created, ...prev])}
