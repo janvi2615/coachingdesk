@@ -1,5 +1,7 @@
 """Database operations for Owner-only staff attendance, payroll ledger, and admission enquiries."""
 
+from __future__ import annotations
+
 import calendar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -20,6 +22,7 @@ from coachingdesk.db.models import (
 )
 from coachingdesk.db.operations_repo import (
     NotFoundError,
+    StaffMemberRecord,
     ValidationError,
     derive_name_from_email,
     format_proper_name,
