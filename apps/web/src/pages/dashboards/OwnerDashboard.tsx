@@ -12,6 +12,8 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  CreditCard,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -44,10 +46,12 @@ import {
 
 import { ConfirmationToast } from "../../components/ConfirmationToast";
 import { NoticeBoardPanel } from "../../components/NoticeBoardPanel";
+import { OwnerPaywallScreen } from "../../components/OwnerPaywallScreen";
 import { TestsMarksPanel } from "../../components/TestsMarksPanel";
 import { TopBar } from "../../components/TopBar";
 import { getPublicEnv } from "../../lib/env";
 import { printFeeReceipt } from "../../lib/printReceipt";
+import { printSubscriptionReceipt } from "../../lib/printSubscriptionReceipt";
 import { computeBatchRankForStudent, printMonthlyProgressCard } from "../../lib/printProgressCard";
 import { uploadCoachingAsset } from "../../lib/storage";
 import {
@@ -100,6 +104,7 @@ import type {
   StaffMemberItem,
   StudentFeeItem,
   StudentItem,
+  SubscriptionStatusResponse,
   TestItem,
 } from "../../types/api";
 
@@ -112,9 +117,12 @@ interface OwnerDashboardProps {
   onSwitchToTeacherView?: () => void;
   onSignOut: () => void;
   trialDaysRemaining?: number | null;
+  subscriptionStatus?: SubscriptionStatusResponse | null;
+  onSubscriptionUpdated?: (updated: SubscriptionStatusResponse) => void;
+  onRefreshSubscription?: () => Promise<void>;
 }
 
-type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff" | "history";
+type OwnerTab = "batches" | "students" | "tests" | "notices" | "fees" | "staff" | "history" | "billing";
 type ActiveModal = "batch" | "student" | "teacher" | null;
 type FeeFilter = "all" | FeeStatus;
 type BatchDetailTab = "students" | "attendance" | "marks";
@@ -168,9 +176,25 @@ export function OwnerDashboard({
   onSwitchToTeacherView,
   onSignOut,
   trialDaysRemaining,
+  subscriptionStatus,
+  onSubscriptionUpdated,
+  onRefreshSubscription,
 }: OwnerDashboardProps) {
   const [activeTab, setActiveTab] = useState<OwnerTab>("batches");
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [showRenewalModal, setShowRenewalModal] = useState<boolean>(false);
+
+  const isSubscriptionExpiringSoon = Boolean(
+    subscriptionStatus &&
+      !subscriptionStatus.is_blocked &&
+      (subscriptionStatus.status === "active" || subscriptionStatus.status === "trialing") &&
+      subscriptionStatus.days_remaining >= 0 &&
+      subscriptionStatus.days_remaining <= 3,
+  );
+  const subscriptionExpiryDate =
+    subscriptionStatus?.status === "active"
+      ? subscriptionStatus.current_period_ends_at || subscriptionStatus.trial_ends_at
+      : subscriptionStatus?.trial_ends_at || null;
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [students, setStudents] = useState<StudentItem[]>([]);
@@ -1644,6 +1668,33 @@ export function OwnerDashboard({
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 pb-24 sm:space-y-6 sm:px-6 sm:py-8 md:pb-8">
+        {/* 3-Day Subscription Expiry Warning Banner */}
+        {isSubscriptionExpiringSoon && subscriptionStatus && (
+          <div
+            role="alert"
+            className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-amber-950 shadow-xs sm:flex-row sm:items-center"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <p className="text-xs font-semibold leading-relaxed sm:text-sm">
+                Your CoachingDesk subscription expires in{" "}
+                <strong className="font-extrabold">
+                  {subscriptionStatus.days_remaining} day(s)
+                </strong>
+                . Renew now to avoid automatic lock of Owner, Teacher, and Student portals.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRenewalModal(true)}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-amber-700 sm:text-sm"
+            >
+              <Zap className="h-4 w-4" />
+              Renew Now
+            </button>
+          </div>
+        )}
+
         {/* Welcome Hero */}
         <section className="rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-violet-600 p-5 text-white shadow-lg shadow-indigo-200/60 sm:p-8">
           <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
@@ -1972,6 +2023,21 @@ export function OwnerDashboard({
               >
                 <History className="h-4 w-4 shrink-0" />
                 <span className="truncate">Academic History</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "billing"}
+                onClick={() => setActiveTab("billing")}
+                className={`flex min-h-[46px] flex-1 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                  activeTab === "billing"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                }`}
+              >
+                <CreditCard className="h-4 w-4 shrink-0" />
+                <span className="truncate">Plan &amp; Billing</span>
               </button>
             </div>
           </div>
@@ -3473,6 +3539,159 @@ export function OwnerDashboard({
                 </div>
               )}
             </div>
+          ) : activeTab === "billing" ? (
+            <div className="mt-4 space-y-5 md:mt-5">
+              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center sm:p-5">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-extrabold text-[#0F172A]">
+                      CoachingDesk Subscription &amp; Billing
+                    </h2>
+                    {subscriptionStatus && (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                          subscriptionStatus.status === "active"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : subscriptionStatus.status === "trialing"
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {subscriptionStatus.status.replace("_", " ")}
+                      </span>
+                    )}
+                  </div>
+                  {subscriptionStatus ? (
+                    <p className="mt-1 text-xs text-slate-600">
+                      Current Plan:{" "}
+                      <strong className="text-[#0F172A]">
+                        {subscriptionStatus.status === "trialing"
+                          ? "60-Day Free Trial"
+                          : subscriptionStatus.plan_code === "pro_yearly"
+                            ? `Yearly Plan (₹${(subscriptionStatus.yearly_price_inr || 4999).toLocaleString("en-IN")})`
+                            : `Monthly Plan (₹${(subscriptionStatus.monthly_price_inr || 500).toLocaleString("en-IN")})`}
+                      </strong>
+                      {subscriptionExpiryDate ? (
+                        <>
+                          {" "}
+                          &bull; Valid Until:{" "}
+                          <strong className="text-[#0F172A]">
+                            {new Date(subscriptionExpiryDate).toLocaleDateString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </strong>
+                        </>
+                      ) : null}{" "}
+                      &bull; {subscriptionStatus.days_remaining} day(s) remaining
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-slate-500">
+                      Subscription details are unavailable right now.
+                    </p>
+                  )}
+                </div>
+                {subscriptionStatus && accessToken && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRenewalModal(true)}
+                    className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
+                  >
+                    <Zap className="h-4 w-4" />
+                    Renew / Upgrade Plan
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white">
+                <div className="border-b border-slate-100 px-4 py-3 sm:px-5">
+                  <h3 className="text-sm font-extrabold text-[#0F172A]">
+                    Subscription Payment History
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Download official PDF receipts for all verified PAID subscription payments.
+                  </p>
+                </div>
+
+                {!subscriptionStatus || subscriptionStatus.payments.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500">
+                    No subscription payments recorded yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {subscriptionStatus.payments.map((payment) => {
+                      const isPaid = payment.status.toUpperCase() === "PAID";
+                      const planLabel =
+                        payment.plan_code === "pro_yearly"
+                          ? `Yearly (₹${payment.amount_inr.toLocaleString("en-IN")})`
+                          : `Monthly (₹${payment.amount_inr.toLocaleString("en-IN")})`;
+                      return (
+                        <div
+                          key={payment.id}
+                          className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-[#0F172A]">{planLabel}</span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                  isPaid
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : payment.status === "pending_verification"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-slate-100 text-slate-700"
+                                }`}
+                              >
+                                {payment.status.replace("_", " ").toUpperCase()}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600">
+                              Date:{" "}
+                              {new Date(payment.created_at).toLocaleDateString("en-IN", {
+                                day: "2-digit",
+                                month: "short",
+                                year: "numeric",
+                              })}{" "}
+                              &bull; Method: {(payment.provider || "UPI").toUpperCase()} &bull; UTR/Ref:{" "}
+                              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-800">
+                                {payment.payment_id || payment.order_id}
+                              </code>
+                            </p>
+                          </div>
+
+                          {isPaid && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                printSubscriptionReceipt({
+                                  receiptNumber:
+                                    payment.order_id ||
+                                    `CD-${payment.id.slice(0, 8).toUpperCase()}`,
+                                  paymentDate: payment.created_at,
+                                  instituteName: activeMembership.institute_name,
+                                  ownerEmail: userEmail,
+                                  planCode: payment.plan_code,
+                                  amountInr: payment.amount_inr,
+                                  utrOrPaymentId: payment.payment_id || payment.order_id,
+                                  paymentMethod: (payment.provider || "UPI").toUpperCase(),
+                                  status: "PAID",
+                                  validUntil: subscriptionExpiryDate,
+                                })
+                              }
+                              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download Receipt
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : staff.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
               No teachers or staff members invited yet.
@@ -4734,6 +4953,30 @@ export function OwnerDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Subscription Renewal Modal */}
+      {showRenewalModal && subscriptionStatus && accessToken && (
+        <OwnerPaywallScreen
+          instituteId={activeMembership.institute_id}
+          instituteName={activeMembership.institute_name}
+          ownerEmail={userEmail}
+          accessToken={accessToken}
+          subscription={subscriptionStatus}
+          isRenewalModal
+          onClose={() => setShowRenewalModal(false)}
+          onUnlocked={(updated) => {
+            onSubscriptionUpdated?.(updated);
+            if (updated.status === "active") {
+              setShowRenewalModal(false);
+              setActionBanner("Subscription renewed successfully!");
+            }
+          }}
+          onRefreshStatus={async () => {
+            await onRefreshSubscription?.();
+          }}
+          onSignOut={onSignOut}
+        />
       )}
     </div>
   );

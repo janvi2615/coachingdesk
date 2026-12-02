@@ -11,9 +11,11 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MessageCircle,
   QrCode,
   RefreshCw,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 
@@ -79,21 +81,27 @@ function loadRazorpayScript(): Promise<boolean> {
 interface OwnerPaywallScreenProps {
   instituteId: string;
   instituteName: string;
+  ownerEmail?: string | null;
   accessToken: string;
   subscription: SubscriptionStatusResponse;
   onUnlocked: (updated: SubscriptionStatusResponse) => void;
   onRefreshStatus: () => Promise<void>;
   onSignOut: () => void;
+  isRenewalModal?: boolean;
+  onClose?: () => void;
 }
 
 export function OwnerPaywallScreen({
   instituteId,
   instituteName,
+  ownerEmail,
   accessToken,
   subscription,
   onUnlocked,
   onRefreshStatus,
   onSignOut,
+  isRenewalModal = false,
+  onClose,
 }: OwnerPaywallScreenProps) {
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlanCode>("pro_monthly");
   const [upiCheckout, setUpiCheckout] = useState<SubscriptionCheckoutResponse | null>(null);
@@ -121,6 +129,20 @@ export function OwnerPaywallScreen({
   const latestPendingPayment = subscription.payments.find(
     (p) => p.status === "pending_verification",
   );
+  const supportWhatsAppDigits =
+    (import.meta.env.VITE_SUPPORT_WHATSAPP || "916377850360").replace(/\D/g, "") ||
+    "916377850360";
+  const paymentRefCode =
+    upiCheckout?.order_id ||
+    latestPendingPayment?.payment_id ||
+    latestPendingPayment?.order_id ||
+    instituteId.slice(0, 8).toUpperCase();
+  const supportWhatsAppMessage = `Hi CoachingDesk Support, I need help with my subscription payment for ${instituteName}${
+    ownerEmail ? ` (${ownerEmail})` : ""
+  } (Ref: ${paymentRefCode}).`;
+  const supportWhatsAppUrl = `https://wa.me/${supportWhatsAppDigits}?text=${encodeURIComponent(
+    supportWhatsAppMessage,
+  )}`;
 
   async function handleStartRazorpay() {
     if (!hasRazorpay) {
@@ -320,15 +342,23 @@ export function OwnerPaywallScreen({
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 via-sky-50/40 to-indigo-50/40 px-4 py-10">
-      <div className="w-full max-w-xl rounded-3xl border border-slate-200/80 bg-white p-6 shadow-lg sm:p-8">
+    <div
+      className={
+        isRenewalModal
+          ? "fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/60 p-4 backdrop-blur-xs"
+          : "flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 via-sky-50/40 to-indigo-50/40 px-4 py-10"
+      }
+    >
+      <div className="my-auto w-full max-w-xl rounded-3xl border border-slate-200/80 bg-white p-6 shadow-lg sm:p-8">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <div
               className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
                 isPendingVerification
                   ? "bg-indigo-100 text-indigo-700"
-                  : "bg-amber-100 text-amber-700"
+                  : isRenewalModal
+                    ? "bg-sky-100 text-sky-700"
+                    : "bg-amber-100 text-amber-700"
               }`}
             >
               {isPendingVerification ? <Clock className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
@@ -340,18 +370,31 @@ export function OwnerPaywallScreen({
               <h1 className="font-['Plus_Jakarta_Sans',sans-serif] text-xl font-extrabold text-[#0F172A] sm:text-2xl">
                 {isPendingVerification
                   ? "Payment Under Verification"
-                  : "Your 2-Month Free Trial Has Ended — Subscribe to Continue"}
+                  : isRenewalModal
+                    ? "Renew Your CoachingDesk Subscription"
+                    : "Your 2-Month Free Trial Has Ended — Subscribe to Continue"}
               </h1>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
+          {isRenewalModal && onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close renewal modal"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
         </div>
 
         {isPendingVerification ? (
@@ -688,6 +731,18 @@ export function OwnerPaywallScreen({
             )}
           </>
         )}
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <a
+            href={supportWhatsAppUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:text-sm"
+          >
+            <MessageCircle className="h-4 w-4 text-emerald-600" />
+            Need Help? Chat on WhatsApp
+          </a>
+        </div>
       </div>
     </div>
   );

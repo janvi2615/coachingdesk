@@ -888,6 +888,7 @@ export function App() {
         <OwnerPaywallScreen
           instituteId={activeMembership.institute_id}
           instituteName={activeMembership.institute_name}
+          ownerEmail={meData.user.email}
           accessToken={accessToken}
           subscription={subscriptionStatus}
           onUnlocked={(updated) => {
@@ -943,6 +944,16 @@ export function App() {
             ? subscriptionStatus.days_remaining
             : null
         }
+        subscriptionStatus={
+          subscriptionStatus && subscriptionStatus.institute_id === activeMembership.institute_id
+            ? subscriptionStatus
+            : null
+        }
+        onSubscriptionUpdated={(updated) => {
+          setSubscriptionStatus(updated);
+          setSubscriptionLockTriggered(updated.is_blocked);
+        }}
+        onRefreshSubscription={refreshSubscription}
         onSignOut={() => void handleSignOut()}
       />
     );
