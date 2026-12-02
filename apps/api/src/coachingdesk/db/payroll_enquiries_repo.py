@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from coachingdesk.db.models import (
     Batch,
     Enquiry,
+    InstituteMembership,
     StaffAttendanceRecord,
     StaffCompensationProfile,
     StaffPayrollRecord,
@@ -19,6 +20,7 @@ from coachingdesk.db.models import (
 from coachingdesk.db.operations_repo import (
     NotFoundError,
     ValidationError,
+    derive_name_from_email,
     format_proper_name,
     list_institute_staff,
     normalize_phone_e164,
@@ -301,6 +303,82 @@ async def upsert_staff_payroll_record(
     await session.flush()
 
 
+def _compute_staff_payroll_row(
+    *,
+    staff_id: UUID,
+    full_name: str,
+    role: str,
+    email: str,
+    phone_e164: str,
+    payroll_month: str,
+    days_in_month: int,
+    comp: StaffCompensationProfile | None,
+    member_att: list[StaffAttendanceRecord],
+    pay_rec: StaffPayrollRecord | None,
+) -> StaffPayrollRow:
+    salary_type = comp.salary_type if comp else "fixed_monthly"
+    monthly_salary = float(comp.monthly_salary) if comp else 0.0
+    per_class_rate = float(comp.per_class_rate) if comp else 0.0
+    free_paid_leaves = int(comp.free_paid_leaves_per_month) if comp else 0
+
+    present_days = sum(1 for a in member_att if a.status == "present")
+    absent_days = sum(1 for a in member_att if a.status == "absent")
+    half_days = sum(1 for a in member_att if a.status == "half_day")
+    paid_leave_days = sum(1 for a in member_att if a.status == "paid_leave")
+    classes_taken_total = sum(
+        max(0, int(a.classes_taken))
+        for a in member_att
+        if a.status in ("present", "half_day")
+    )
+
+    per_day_rate = (
+        round(monthly_salary / days_in_month, 2)
+        if salary_type == "fixed_monthly" and days_in_month > 0
+        else 0.0
+    )
+    excess_absent_days = max(0, absent_days - free_paid_leaves)
+
+    if salary_type == "per_class":
+        base_salary = round(classes_taken_total * per_class_rate, 2)
+        deduction_amount = 0.0
+    else:
+        base_salary = round(monthly_salary, 2)
+        deduction_units = float(excess_absent_days) + (float(half_days) * 0.5)
+        deduction_amount = round(deduction_units * per_day_rate, 2)
+
+    advance_paid = float(pay_rec.advance_paid) if pay_rec else 0.0
+    net_payable = round(base_salary - deduction_amount - advance_paid, 2)
+
+    return StaffPayrollRow(
+        staff_id=staff_id,
+        full_name=full_name,
+        role=role,
+        email=email,
+        phone_e164=phone_e164,
+        payroll_month=payroll_month,
+        days_in_month=days_in_month,
+        salary_type=salary_type,
+        monthly_salary=monthly_salary,
+        per_class_rate=per_class_rate,
+        free_paid_leaves_per_month=free_paid_leaves,
+        per_day_rate=per_day_rate,
+        present_days=present_days,
+        absent_days=absent_days,
+        half_days=half_days,
+        paid_leave_days=paid_leave_days,
+        classes_taken_total=classes_taken_total,
+        excess_absent_days=excess_absent_days,
+        base_salary=base_salary,
+        deduction_amount=deduction_amount,
+        advance_paid=advance_paid,
+        net_payable=net_payable,
+        status=pay_rec.status if pay_rec else "pending",
+        paid_date=pay_rec.paid_date if pay_rec else None,
+        payment_mode=pay_rec.payment_mode if pay_rec else "",
+        notes=pay_rec.notes if pay_rec else "",
+    )
+
+
 async def get_monthly_payroll_ledger(
     session: AsyncSession,
     *,
@@ -337,76 +415,81 @@ async def get_monthly_payroll_ledger(
         p.staff_id: p for p in (await session.execute(pay_stmt)).scalars().all()
     }
 
-    results: list[StaffPayrollRow] = []
-    for member in staff_members:
-        comp = comp_by_staff.get(member.id)
-        salary_type = comp.salary_type if comp else "fixed_monthly"
-        monthly_salary = float(comp.monthly_salary) if comp else 0.0
-        per_class_rate = float(comp.per_class_rate) if comp else 0.0
-        free_paid_leaves = int(comp.free_paid_leaves_per_month) if comp else 0
-
-        member_att = att_by_staff.get(member.id, [])
-        present_days = sum(1 for a in member_att if a.status == "present")
-        absent_days = sum(1 for a in member_att if a.status == "absent")
-        half_days = sum(1 for a in member_att if a.status == "half_day")
-        paid_leave_days = sum(1 for a in member_att if a.status == "paid_leave")
-        classes_taken_total = sum(
-            max(0, int(a.classes_taken))
-            for a in member_att
-            if a.status in ("present", "half_day")
+    return [
+        _compute_staff_payroll_row(
+            staff_id=member.id,
+            full_name=member.full_name,
+            role=member.role,
+            email=member.email,
+            phone_e164=member.phone_e164,
+            payroll_month=payroll_month,
+            days_in_month=days_in_month,
+            comp=comp_by_staff.get(member.id),
+            member_att=att_by_staff.get(member.id, []),
+            pay_rec=pay_by_staff.get(member.id),
         )
+        for member in staff_members
+    ]
 
-        per_day_rate = (
-            round(monthly_salary / days_in_month, 2)
-            if salary_type == "fixed_monthly" and days_in_month > 0
-            else 0.0
-        )
-        excess_absent_days = max(0, absent_days - free_paid_leaves)
 
-        if salary_type == "per_class":
-            base_salary = round(classes_taken_total * per_class_rate, 2)
-            deduction_amount = 0.0
-        else:
-            base_salary = round(monthly_salary, 2)
-            deduction_units = float(excess_absent_days) + (float(half_days) * 0.5)
-            deduction_amount = round(deduction_units * per_day_rate, 2)
+async def get_my_staff_payroll(
+    session: AsyncSession,
+    *,
+    institute_id: UUID,
+    user_id: UUID,
+    payroll_month: str,
+) -> StaffPayrollRow:
+    """Return ONLY the authenticated non-owner staff member's own monthly payroll row."""
+    start_date, end_date, days_in_month = _parse_month_bounds(payroll_month)
 
-        pay_rec = pay_by_staff.get(member.id)
-        advance_paid = float(pay_rec.advance_paid) if pay_rec else 0.0
-        net_payable = round(base_salary - deduction_amount - advance_paid, 2)
+    member_stmt = select(InstituteMembership).where(
+        InstituteMembership.institute_id == institute_id,
+        InstituteMembership.user_id == user_id,
+        InstituteMembership.is_active.is_(True),
+        InstituteMembership.role != "owner",
+    )
+    member = (await session.execute(member_stmt)).scalar_one_or_none()
+    if member is None:
+        raise NotFoundError("Staff profile not found for this institute")
 
-        results.append(
-            StaffPayrollRow(
-                staff_id=member.id,
-                full_name=member.full_name,
-                role=member.role,
-                email=member.email,
-                phone_e164=member.phone_e164,
-                payroll_month=payroll_month,
-                days_in_month=days_in_month,
-                salary_type=salary_type,
-                monthly_salary=monthly_salary,
-                per_class_rate=per_class_rate,
-                free_paid_leaves_per_month=free_paid_leaves,
-                per_day_rate=per_day_rate,
-                present_days=present_days,
-                absent_days=absent_days,
-                half_days=half_days,
-                paid_leave_days=paid_leave_days,
-                classes_taken_total=classes_taken_total,
-                excess_absent_days=excess_absent_days,
-                base_salary=base_salary,
-                deduction_amount=deduction_amount,
-                advance_paid=advance_paid,
-                net_payable=net_payable,
-                status=pay_rec.status if pay_rec else "pending",
-                paid_date=pay_rec.paid_date if pay_rec else None,
-                payment_mode=pay_rec.payment_mode if pay_rec else "",
-                notes=pay_rec.notes if pay_rec else "",
-            )
-        )
+    comp_stmt = select(StaffCompensationProfile).where(
+        StaffCompensationProfile.institute_id == institute_id,
+        StaffCompensationProfile.staff_id == member.id,
+    )
+    comp = (await session.execute(comp_stmt)).scalar_one_or_none()
 
-    return results
+    att_stmt = select(StaffAttendanceRecord).where(
+        StaffAttendanceRecord.institute_id == institute_id,
+        StaffAttendanceRecord.staff_id == member.id,
+        StaffAttendanceRecord.attendance_date >= start_date,
+        StaffAttendanceRecord.attendance_date <= end_date,
+    )
+    member_att = list((await session.execute(att_stmt)).scalars().all())
+
+    pay_stmt = select(StaffPayrollRecord).where(
+        StaffPayrollRecord.institute_id == institute_id,
+        StaffPayrollRecord.staff_id == member.id,
+        StaffPayrollRecord.payroll_month == payroll_month,
+    )
+    pay_rec = (await session.execute(pay_stmt)).scalar_one_or_none()
+
+    full_name = (
+        format_proper_name(member.display_name)
+        or derive_name_from_email(member.email)
+        or "Staff Member"
+    )
+    return _compute_staff_payroll_row(
+        staff_id=member.id,
+        full_name=full_name,
+        role=member.role,
+        email=member.email,
+        phone_e164=getattr(member, "phone_e164", "") or "",
+        payroll_month=payroll_month,
+        days_in_month=days_in_month,
+        comp=comp,
+        member_att=member_att,
+        pay_rec=pay_rec,
+    )
 
 
 async def list_enquiries(

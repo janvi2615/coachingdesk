@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  IndianRupee,
   KeyRound,
   Loader2,
   Lock,
@@ -38,6 +39,7 @@ import {
   deleteMaterial,
   generateAiPaper,
   getBatchAttendance,
+  getMyPayroll,
   listBatchAiPapers,
   listBatches,
   listBatchMaterials,
@@ -49,6 +51,7 @@ import {
   updateAiPaperSchedule,
 } from "../../lib/operationsClient";
 import { printPracticePaper } from "../../lib/printPaper";
+import { printSalarySlip } from "../../lib/printSalarySlip";
 import { uploadCoachingAsset } from "../../lib/storage";
 import { buildAbsenteeAlertMessage, buildWhatsAppUrl } from "../../lib/whatsapp";
 import {
@@ -68,6 +71,7 @@ import type {
   PaperMode,
   PublishedPaperItem,
   QuestionTypeChoice,
+  StaffPayrollItem,
   StudyMaterialItem,
   TestItem,
 } from "../../types/api";
@@ -132,6 +136,14 @@ export function TeacherDashboard({
   const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
   const [deletingPaperId, setDeletingPaperId] = useState<string | null>(null);
   const [subscriptionExpired, setSubscriptionExpired] = useState<boolean>(false);
+
+  // Private "My Salary" state (strictly for logged-in non-owner staff, hidden in Owner's Teacher View)
+  const canViewMySalary = activeMembership.role !== "owner" && !onSwitchToOwnerView;
+  const [showMySalary, setShowMySalary] = useState<boolean>(false);
+  const [salaryMonth, setSalaryMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [myPayroll, setMyPayroll] = useState<StaffPayrollItem | null>(null);
+  const [loadingSalary, setLoadingSalary] = useState<boolean>(false);
+  const [salaryError, setSalaryError] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -289,6 +301,26 @@ export function TeacherDashboard({
   useEffect(() => {
     void loadBatches();
   }, [loadBatches]);
+
+  const loadMyPayroll = useCallback(async () => {
+    if (!canViewMySalary || !showMySalary) {
+      return;
+    }
+    setLoadingSalary(true);
+    setSalaryError(null);
+    try {
+      const data = await getMyPayroll(session, salaryMonth);
+      setMyPayroll(data);
+    } catch (err) {
+      setSalaryError(err instanceof Error ? err.message : "Unable to load your salary details.");
+    } finally {
+      setLoadingSalary(false);
+    }
+  }, [canViewMySalary, showMySalary, session, salaryMonth]);
+
+  useEffect(() => {
+    void loadMyPayroll();
+  }, [loadMyPayroll]);
 
   const loadBatchData = useCallback(async () => {
     if (!selectedBatchId) {
@@ -873,15 +905,27 @@ export function TeacherDashboard({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={batches.length === 0}
-                  onClick={() => setActiveTab("attendance")}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                >
-                  <ClipboardCheck className="h-4 w-4" />
-                  Mark Attendance
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5 sm:justify-end">
+                  {canViewMySalary && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMySalary(true)}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/15 px-4 py-2.5 text-sm font-bold text-white backdrop-blur-xs transition hover:bg-white/25 sm:w-auto"
+                    >
+                      <IndianRupee className="h-4 w-4" />
+                      My Salary
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={batches.length === 0}
+                    onClick={() => setActiveTab("attendance")}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                  >
+                    <ClipboardCheck className="h-4 w-4" />
+                    Mark Attendance
+                  </button>
+                </div>
               </div>
 
               {!onSwitchToOwnerView && (
@@ -963,6 +1007,16 @@ export function TeacherDashboard({
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
               No batches assigned yet. Please assign a batch from the Owner Dashboard.
             </p>
+            {canViewMySalary && (
+              <button
+                type="button"
+                onClick={() => setShowMySalary(true)}
+                className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-sky-700"
+              >
+                <IndianRupee className="h-4 w-4" />
+                View My Salary
+              </button>
+            )}
             {onSwitchToOwnerView && (
               <button
                 type="button"
@@ -2557,6 +2611,223 @@ export function TeacherDashboard({
           </div>
         )}
       </main>
+
+      {/* Private "My Salary" Modal (Teacher-only) */}
+      {canViewMySalary && showMySalary && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+          onClick={() => setShowMySalary(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="My Salary & Slip"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-white p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                    <IndianRupee className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-base font-extrabold text-[#0F172A] sm:text-lg">My Salary</h2>
+                    <p className="text-xs text-slate-500">
+                      Private monthly salary &amp; attendance breakdown • {activeMembership.institute_name}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close My Salary"
+                onClick={() => setShowMySalary(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
+                <span>Select Month:</span>
+                <input
+                  type="month"
+                  value={salaryMonth}
+                  onChange={(e) => setSalaryMonth(e.target.value)}
+                  className="min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-[#0F172A]"
+                />
+              </label>
+
+              {myPayroll && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold ${
+                    myPayroll.status === "paid"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {myPayroll.status === "paid" ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Paid{myPayroll.paid_date ? ` • ${myPayroll.paid_date}` : ""}
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3.5 w-3.5" />
+                      Pending
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
+
+            {loadingSalary ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm font-semibold text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                Loading your salary details...
+              </div>
+            ) : salaryError ? (
+              <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-center">
+                <p className="text-xs font-semibold text-rose-800 sm:text-sm">{salaryError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadMyPayroll()}
+                  className="mt-3 inline-flex min-h-[38px] items-center justify-center rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : myPayroll ? (
+              <div className="mt-4 space-y-4">
+                {/* Net Payable Card */}
+                <div className="rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50 to-sky-50/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-500">Net Payable ({myPayroll.payroll_month})</p>
+                      <p className="mt-1 text-2xl font-extrabold text-[#0F172A]">
+                        ₹{myPayroll.net_payable.toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                    <div className="text-right text-xs text-slate-600">
+                      <p className="font-bold text-[#0F172A]">{myPayroll.full_name}</p>
+                      <p className="capitalize">
+                        {myPayroll.salary_type === "per_class"
+                          ? `Per-Class • ₹${myPayroll.per_class_rate.toLocaleString("en-IN")}/class`
+                          : `Fixed Monthly • ₹${myPayroll.monthly_salary.toLocaleString("en-IN")}/mo`}
+                      </p>
+                    </div>
+                  </div>
+                  {myPayroll.monthly_salary === 0 && myPayroll.per_class_rate === 0 && (
+                    <p className="mt-2.5 rounded-xl bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                      Your salary structure has not been configured yet by your Institute Owner.
+                    </p>
+                  )}
+                </div>
+
+                {/* Attendance Breakdown */}
+                <div>
+                  <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">
+                    Monthly Attendance ({myPayroll.days_in_month} days)
+                  </h3>
+                  <div className="mt-2 grid grid-cols-4 gap-2">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-center">
+                      <p className="text-[11px] font-bold text-emerald-700">P (Present)</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-emerald-900">{myPayroll.present_days}</p>
+                    </div>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-center">
+                      <p className="text-[11px] font-bold text-amber-700">HD (Half Day)</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-amber-900">{myPayroll.half_days}</p>
+                    </div>
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-center">
+                      <p className="text-[11px] font-bold text-indigo-700">PL (Paid Leave)</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-indigo-900">{myPayroll.paid_leave_days}</p>
+                    </div>
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-center">
+                      <p className="text-[11px] font-bold text-rose-700">A (Absent)</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-rose-900">{myPayroll.absent_days}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Earnings & Deductions Breakdown */}
+                <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                  <h3 className="text-xs font-bold tracking-wide text-slate-500 uppercase">
+                    Salary &amp; Deduction Breakdown
+                  </h3>
+                  <dl className="mt-3 space-y-2 text-sm">
+                    <div className="flex items-center justify-between">
+                      <dt className="text-slate-600">
+                        {myPayroll.salary_type === "per_class"
+                          ? `Base (${myPayroll.classes_taken_total} classes × ₹${myPayroll.per_class_rate.toLocaleString("en-IN")})`
+                          : `Base Monthly Salary (₹${myPayroll.per_day_rate.toLocaleString("en-IN")}/day)`}
+                      </dt>
+                      <dd className="font-bold text-[#0F172A]">
+                        ₹{myPayroll.base_salary.toLocaleString("en-IN")}
+                      </dd>
+                    </div>
+                    {myPayroll.salary_type === "fixed_monthly" && (
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <dt>
+                          Free Paid Leaves: {myPayroll.free_paid_leaves_per_month} • Excess Absent Days:{" "}
+                          {myPayroll.excess_absent_days}
+                        </dt>
+                        <dd>Half Days: {myPayroll.half_days}</dd>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between">
+                      <dt className="text-slate-600">Absent / Half-Day Deduction</dt>
+                      <dd className="font-bold text-rose-600">
+                        -₹{myPayroll.deduction_amount.toLocaleString("en-IN")}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <dt className="text-slate-600">Advance Paid</dt>
+                      <dd className="font-bold text-amber-700">
+                        -₹{myPayroll.advance_paid.toLocaleString("en-IN")}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-2.5 text-base font-extrabold text-[#0F172A]">
+                      <dt>Net Payable</dt>
+                      <dd>₹{myPayroll.net_payable.toLocaleString("en-IN")}</dd>
+                    </div>
+                  </dl>
+                  {myPayroll.status === "paid" && myPayroll.payment_mode && (
+                    <p className="mt-2.5 text-xs font-medium text-emerald-700">
+                      Payment Mode: {myPayroll.payment_mode.replace("_", " ").toUpperCase()}
+                    </p>
+                  )}
+                  {myPayroll.notes && (
+                    <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                      <span className="font-bold text-slate-700">Note:</span> {myPayroll.notes}
+                    </p>
+                  )}
+                </div>
+
+                {/* Action Footer */}
+                <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowMySalary(false)}
+                    className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => printSalarySlip(activeMembership.institute_name, myPayroll)}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white shadow-xs hover:bg-sky-700"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Print / Save Salary Slip
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

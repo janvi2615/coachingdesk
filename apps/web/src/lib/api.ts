@@ -30,6 +30,7 @@ import type {
   SaveStaffAttendancePayload,
   StaffAttendanceResponse,
   StaffMemberItem,
+  StaffPayrollItem,
   StaffPayrollLedgerResponse,
   StaffPinLoginResponse,
   StudentFeeItem,
@@ -735,6 +736,17 @@ export function apiGetStaffPayrollLedger(
   return requestJson<StaffPayrollLedgerResponse>(
     `/v1/staff/payroll?month=${encodeURIComponent(month)}`,
     { accessToken, instituteId },
+  );
+}
+
+export function apiGetMyPayroll(
+  accessToken: string,
+  instituteId: string,
+  month: string,
+) {
+  return requestJson<StaffPayrollItem>(
+    `/v1/staff/my-payroll?month=${encodeURIComponent(month)}`,
+    { accessToken, instituteId, teacherMode: true },
   );
 }
 

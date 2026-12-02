@@ -1962,15 +1962,19 @@ export function OwnerDashboard({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "staff"}
-                onClick={() => setActiveTab("staff")}
-                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
+                onClick={() => {
+                  setActiveTab("staff");
+                  setShowMoreNav(false);
+                }}
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
                   activeTab === "staff"
-                    ? "bg-indigo-600 text-white shadow-xs"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
                 }`}
               >
                 <UserCheck className="h-4 w-4 shrink-0" />
-                <span className="truncate">Staff ({staff.length})</span>
+                <span className="truncate md:hidden">Staff</span>
+                <span className="hidden truncate md:inline">Staff ({staff.length})</span>
               </button>
 
               <button
@@ -1981,15 +1985,14 @@ export function OwnerDashboard({
                   setActiveTab("tests");
                   setShowMoreNav(false);
                 }}
-                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:min-h-[44px] md:flex-initial md:flex-row md:gap-2 md:px-4 md:py-2 md:text-sm ${
+                className={`hidden min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition md:flex ${
                   activeTab === "tests"
-                    ? "bg-indigo-50 text-indigo-700 md:bg-indigo-600 md:text-white md:shadow-xs"
-                    : "text-slate-600 hover:bg-slate-100 md:bg-slate-100 md:hover:bg-slate-200/70"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                 }`}
               >
                 <Award className="h-4 w-4 shrink-0" />
-                <span className="truncate md:hidden">Tests</span>
-                <span className="hidden truncate md:inline">Tests &amp; Marks</span>
+                <span className="truncate">Tests &amp; Marks</span>
               </button>
 
               <button
@@ -2044,7 +2047,7 @@ export function OwnerDashboard({
                 aria-label="More sections"
                 onClick={() => setShowMoreNav((prev) => !prev)}
                 className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-bold transition md:hidden ${
-                  showMoreNav || ["staff", "notices", "history", "billing"].includes(activeTab)
+                  showMoreNav || ["tests", "notices", "history", "billing"].includes(activeTab)
                     ? "bg-indigo-50 text-indigo-700"
                     : "text-slate-600 hover:bg-slate-100"
                 }`}
@@ -2082,17 +2085,17 @@ export function OwnerDashboard({
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveTab("staff");
+                        setActiveTab("tests");
                         setShowMoreNav(false);
                       }}
                       className={`flex min-h-[54px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
-                        activeTab === "staff"
+                        activeTab === "tests"
                           ? "border-indigo-300 bg-indigo-50 text-indigo-700"
                           : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      <UserCheck className="h-4 w-4 shrink-0" />
-                      <span>Staff ({staff.length})</span>
+                      <Award className="h-4 w-4 shrink-0" />
+                      <span>Tests &amp; Marks</span>
                     </button>
 
                     <button

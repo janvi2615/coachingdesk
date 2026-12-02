@@ -26,6 +26,7 @@ import type {
   SaveStaffAttendancePayload,
   StaffAttendanceResponse,
   StaffMemberItem,
+  StaffPayrollItem,
   StaffPayrollLedgerResponse,
   StudentFeeItem,
   StudentItem,
@@ -69,6 +70,7 @@ import {
   apiGetPublicFeeDetails,
   apiGetPublicInviteContext,
   apiGetStaffAttendance,
+  apiGetMyPayroll,
   apiGetStaffPayrollLedger,
   apiListAcademicHistory,
   apiListBatchAiPapers,
@@ -587,6 +589,13 @@ export async function getStaffPayrollLedger(
   month: string,
 ): Promise<StaffPayrollLedgerResponse> {
   return apiGetStaffPayrollLedger(requireToken(session), session.instituteId, month);
+}
+
+export async function getMyPayroll(
+  session: OperationsSession,
+  month: string,
+): Promise<StaffPayrollItem> {
+  return apiGetMyPayroll(requireToken(session), session.instituteId, month);
 }
 
 export async function updateStaffCompensation(

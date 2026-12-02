@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from coachingdesk.api.deps import InstituteContext, get_db_session, require_roles
 from coachingdesk.db.operations_repo import NotFoundError, ValidationError
 from coachingdesk.db.payroll_enquiries_repo import (
+    StaffPayrollRow,
     get_monthly_payroll_ledger,
+    get_my_staff_payroll,
     get_staff_attendance_for_date,
     upsert_staff_attendance,
     upsert_staff_compensation,
@@ -194,6 +196,62 @@ async def save_staff_attendance(
     )
 
 
+def _to_payroll_item(r: StaffPayrollRow) -> StaffPayrollItem:
+    return StaffPayrollItem(
+        staff_id=r.staff_id,
+        full_name=r.full_name,
+        role=r.role,
+        email=r.email,
+        phone_e164=r.phone_e164,
+        payroll_month=r.payroll_month,
+        days_in_month=r.days_in_month,
+        salary_type=r.salary_type,  # type: ignore[arg-type]
+        monthly_salary=r.monthly_salary,
+        per_class_rate=r.per_class_rate,
+        free_paid_leaves_per_month=r.free_paid_leaves_per_month,
+        per_day_rate=r.per_day_rate,
+        present_days=r.present_days,
+        absent_days=r.absent_days,
+        half_days=r.half_days,
+        paid_leave_days=r.paid_leave_days,
+        classes_taken_total=r.classes_taken_total,
+        excess_absent_days=r.excess_absent_days,
+        base_salary=r.base_salary,
+        deduction_amount=r.deduction_amount,
+        advance_paid=r.advance_paid,
+        net_payable=r.net_payable,
+        status=r.status,  # type: ignore[arg-type]
+        paid_date=r.paid_date,
+        payment_mode=r.payment_mode,
+        notes=r.notes,
+    )
+
+
+@router.get("/staff/my-payroll", response_model=StaffPayrollItem)
+async def fetch_my_staff_payroll(
+    ctx: Annotated[
+        InstituteContext,
+        Depends(require_roles("faculty", "admin", "counselor", "front_desk")),
+    ],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}$")] = None,
+) -> StaffPayrollItem:
+    """Return ONLY the authenticated non-owner staff member's own monthly salary & attendance."""
+    target_month = month or date.today().strftime("%Y-%m")
+    try:
+        row = await get_my_staff_payroll(
+            session,
+            institute_id=ctx.institute_id,
+            user_id=ctx.user.user_id,
+            payroll_month=target_month,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _to_payroll_item(row)
+
+
 @router.get("/staff/payroll", response_model=StaffPayrollLedgerResponse)
 async def fetch_staff_payroll_ledger(
     ctx: Annotated[InstituteContext, Depends(require_strict_owner)],
@@ -231,37 +289,7 @@ async def fetch_staff_payroll_ledger(
             pending_count=pending_count,
             paid_count=paid_count,
         ),
-        rows=[
-            StaffPayrollItem(
-                staff_id=r.staff_id,
-                full_name=r.full_name,
-                role=r.role,
-                email=r.email,
-                phone_e164=r.phone_e164,
-                payroll_month=r.payroll_month,
-                days_in_month=r.days_in_month,
-                salary_type=r.salary_type,  # type: ignore[arg-type]
-                monthly_salary=r.monthly_salary,
-                per_class_rate=r.per_class_rate,
-                free_paid_leaves_per_month=r.free_paid_leaves_per_month,
-                per_day_rate=r.per_day_rate,
-                present_days=r.present_days,
-                absent_days=r.absent_days,
-                half_days=r.half_days,
-                paid_leave_days=r.paid_leave_days,
-                classes_taken_total=r.classes_taken_total,
-                excess_absent_days=r.excess_absent_days,
-                base_salary=r.base_salary,
-                deduction_amount=r.deduction_amount,
-                advance_paid=r.advance_paid,
-                net_payable=r.net_payable,
-                status=r.status,  # type: ignore[arg-type]
-                paid_date=r.paid_date,
-                payment_mode=r.payment_mode,
-                notes=r.notes,
-            )
-            for r in rows
-        ],
+        rows=[_to_payroll_item(r) for r in rows],
     )
 
 
