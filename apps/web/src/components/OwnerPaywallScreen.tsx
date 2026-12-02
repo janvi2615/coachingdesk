@@ -108,7 +108,7 @@ export function OwnerPaywallScreen({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const qrContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const monthlyPrice = subscription.monthly_price_inr || 499;
+  const monthlyPrice = subscription.monthly_price_inr || 500;
   const yearlyPrice = subscription.yearly_price_inr || 4999;
   const configuredPlatformUpiId = (
     subscription.platform_upi_id ||

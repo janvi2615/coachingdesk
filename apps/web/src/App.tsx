@@ -266,6 +266,9 @@ export function App() {
     null,
   );
   const [subscriptionLockTriggered, setSubscriptionLockTriggered] = useState<boolean>(false);
+  const [subscriptionCheckedInstituteId, setSubscriptionCheckedInstituteId] = useState<
+    string | null
+  >(null);
   const [initialQuery] = useState<QueryAutoLoginParams | null>(() => readStudentQueryParams());
   const [initialStaffPinQuery] = useState<QueryAutoLoginParams | null>(() =>
     readStaffQueryParams(),
@@ -334,6 +337,7 @@ export function App() {
     setOwnerViewAsTeacher(false);
     setSubscriptionStatus(null);
     setSubscriptionLockTriggered(false);
+    setSubscriptionCheckedInstituteId(null);
     setAutoLoginError(null);
   }, []);
 
@@ -712,6 +716,7 @@ export function App() {
   const refreshSubscription = useCallback(async () => {
     if (!accessToken || !activeInstituteIdForSub) {
       setSubscriptionStatus(null);
+      setSubscriptionCheckedInstituteId(null);
       return;
     }
     try {
@@ -722,6 +727,8 @@ export function App() {
       }
     } catch {
       // Keep workspace usable if subscription endpoint is unreachable in legacy/mock setups
+    } finally {
+      setSubscriptionCheckedInstituteId(activeInstituteIdForSub);
     }
   }, [accessToken, activeInstituteIdForSub]);
 
@@ -864,6 +871,10 @@ export function App() {
     meData.memberships.find((m) => m.institute_id === selectedInstituteId) ??
     meData.memberships[0];
   const resolvedRole = resolveMembershipAppRole(activeMembership.role);
+
+  if (subscriptionCheckedInstituteId !== activeMembership.institute_id) {
+    return <LoadingScreen message="Checking institute status..." />;
+  }
 
   const isSubscriptionBlockedForActiveInstitute =
     (subscriptionStatus &&

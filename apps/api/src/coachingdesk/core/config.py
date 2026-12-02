@@ -53,8 +53,8 @@ class Settings(BaseSettings):
     razorpay_key_id: str | None = None
     razorpay_key_secret: SecretStr | None = None
     razorpay_webhook_secret: SecretStr | None = None
-    platform_upi_id: str = ""
-    subscription_monthly_price_inr: int = 499
+    platform_upi_id: str = "6377850360-k6a8@ybl"
+    subscription_monthly_price_inr: int = 500
     subscription_yearly_price_inr: int = 4999
 
     @property
