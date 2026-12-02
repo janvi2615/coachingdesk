@@ -1827,50 +1827,52 @@ export function OwnerDashboard({
           </div>
         )}
 
-        {/* Welcome Hero */}
-        <section className="rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-violet-600 p-5 text-white shadow-lg shadow-indigo-200/60 sm:p-8">
-          <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
-            <div className="min-w-0">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
-                <Sparkles className="h-3.5 w-3.5" />
-                Owner Control Center
-              </span>
-              <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
-                {activeMembership.institute_name}
-              </h1>
-              <p className="mt-1 text-sm text-indigo-100">
-                Manage batches, track attendance, collect fees, and generate tests effortlessly.
-              </p>
-            </div>
+        {/* Welcome Hero (shown only on primary Batches/Home tab) */}
+        {activeTab === "batches" && (
+          <section className="rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-violet-600 p-5 text-white shadow-lg shadow-indigo-200/60 sm:p-8">
+            <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Owner Control Center
+                </span>
+                <h1 className="mt-3 break-words text-xl font-extrabold tracking-tight sm:text-3xl">
+                  {activeMembership.institute_name}
+                </h1>
+                <p className="mt-1 text-sm text-indigo-100">
+                  Manage batches, track attendance, collect fees, and generate tests effortlessly.
+                </p>
+              </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap">
-              <button
-                type="button"
-                onClick={openCreateBatchModal}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-indigo-700 shadow-sm transition hover:bg-indigo-50 sm:w-auto"
-              >
-                <Plus className="h-4 w-4" />
-                New Batch
-              </button>
-              <button
-                type="button"
-                onClick={() => openStudentModal()}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/25 sm:w-auto"
-              >
-                <GraduationCap className="h-4 w-4" />
-                Add Student
-              </button>
-              <button
-                type="button"
-                onClick={openInviteTeacherModal}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 sm:w-auto"
-              >
-                <UserPlus className="h-4 w-4" />
-                Invite Teacher
-              </button>
+              <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap">
+                <button
+                  type="button"
+                  onClick={openCreateBatchModal}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-indigo-700 shadow-sm transition hover:bg-indigo-50 sm:w-auto"
+                >
+                  <Plus className="h-4 w-4" />
+                  New Batch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openStudentModal()}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/25 sm:w-auto"
+                >
+                  <GraduationCap className="h-4 w-4" />
+                  Add Student
+                </button>
+                <button
+                  type="button"
+                  onClick={openInviteTeacherModal}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 sm:w-auto"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  Invite Teacher
+                </button>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Compact Auto-Closing Success / Invite Banner (4s) */}
         {shareBanner && (
@@ -2520,6 +2522,7 @@ export function OwnerDashboard({
                   instituteName={activeMembership.institute_name}
                   batches={batches}
                   enquiries={enquiries}
+                  students={uniqueStudents}
                   onEnquiriesChanged={loadAll}
                   onConvertToAdmission={handleConvertEnquiryToAdmission}
                   onSuccess={setActionBanner}

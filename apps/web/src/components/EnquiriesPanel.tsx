@@ -17,17 +17,41 @@ import {
   type OperationsSession,
 } from "../lib/operationsClient";
 import { buildEnquiryFollowUpMessage, buildWhatsAppUrl } from "../lib/whatsapp";
-import type { BatchItem, EnquiryItem, EnquiryStatus } from "../types/api";
+import type { BatchItem, EnquiryItem, EnquiryStatus, StudentItem } from "../types/api";
 
 interface EnquiriesPanelProps {
   session: OperationsSession;
   instituteName: string;
   batches: BatchItem[];
   enquiries: EnquiryItem[];
+  students?: StudentItem[];
   onEnquiriesChanged: () => Promise<void> | void;
   onConvertToAdmission: (enquiry: EnquiryItem) => void;
   onSuccess: (msg: string) => void;
   onError: (msg: string) => void;
+}
+
+function normalizePhoneLast10(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function isEnquiryInStudentsList(enquiry: EnquiryItem, students: StudentItem[]): boolean {
+  const targetName = enquiry.student_name.trim().toLowerCase();
+  const targetPhone = normalizePhoneLast10(enquiry.parent_phone);
+  return students.some((stu) => {
+    if (targetName && stu.full_name.trim().toLowerCase() === targetName) {
+      return true;
+    }
+    if (targetPhone.length >= 8) {
+      const stuPhone = normalizePhoneLast10(stu.phone_e164);
+      const stuParentPhone = normalizePhoneLast10(stu.parent_phone_e164);
+      if (stuPhone === targetPhone || stuParentPhone === targetPhone) {
+        return true;
+      }
+    }
+    return false;
+  });
 }
 
 const STATUS_META: Record<EnquiryStatus, { label: string; badgeClass: string }> = {
@@ -48,6 +72,7 @@ export function EnquiriesPanel({
   instituteName,
   batches,
   enquiries,
+  students = [],
   onEnquiriesChanged,
   onConvertToAdmission,
   onSuccess,
@@ -105,6 +130,9 @@ export function EnquiriesPanel({
       await updateEnquiry(session, enquiry.id, { status: nextStatus });
       onSuccess(`Updated ${enquiry.student_name} to ${STATUS_META[nextStatus].label}.`);
       await onEnquiriesChanged();
+      if (nextStatus === "converted" && !isEnquiryInStudentsList(enquiry, students)) {
+        onConvertToAdmission(enquiry);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to update enquiry status.");
     } finally {
@@ -334,7 +362,7 @@ export function EnquiriesPanel({
                     <span>WhatsApp Follow-up</span>
                   </a>
 
-                  {enq.status !== "converted" && (
+                  {enq.status !== "converted" ? (
                     <button
                       type="button"
                       onClick={() => onConvertToAdmission(enq)}
@@ -343,6 +371,17 @@ export function EnquiriesPanel({
                       <UserCheck className="h-3.5 w-3.5" />
                       <span>Convert to Admission</span>
                     </button>
+                  ) : (
+                    !isEnquiryInStudentsList(enq, students) && (
+                      <button
+                        type="button"
+                        onClick={() => onConvertToAdmission(enq)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        <span>Add to Students</span>
+                      </button>
+                    )
                   )}
 
                   <button
