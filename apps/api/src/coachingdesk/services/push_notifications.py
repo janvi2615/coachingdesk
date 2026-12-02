@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 async def upsert_push_subscription(
     session: AsyncSession,
     *,
-    institute_id: UUID,
+    institute_id: UUID | None,
     user_id: str,
     role: str,
     endpoint: str,
@@ -47,7 +47,7 @@ async def upsert_push_subscription(
             """
         ),
         {
-            "institute_id": str(institute_id),
+            "institute_id": str(institute_id) if institute_id is not None else None,
             "user_id": user_id.strip(),
             "role": role.strip().lower(),
             "endpoint": endpoint.strip(),
@@ -99,6 +99,7 @@ async def _dispatch_to_rows(
     title: str,
     body: str,
     url: str,
+    tag: str | None = None,
 ) -> None:
     if not rows:
         return
@@ -117,7 +118,7 @@ async def _dispatch_to_rows(
             "title": title,
             "body": body,
             "url": url,
-            "tag": f"coachingdesk-{url}",
+            "tag": tag or f"coachingdesk-{url}",
         }
     )
 
@@ -288,5 +289,65 @@ def schedule_push_to_user(
             title=title,
             body=body,
             url=url,
+        )
+    )
+
+
+async def send_push_to_super_admins(
+    db_manager: DatabaseManager,
+    settings: Settings,
+    *,
+    title: str,
+    body: str,
+    url: str = "/super-admin",
+    tag: str = "super-admin-utr",
+) -> None:
+    """Send a Web Push notification to all platform-level super_admin subscriptions."""
+    try:
+        async with db_manager.session_factory() as session:
+            result = await session.execute(
+                text(
+                    """
+                    SELECT endpoint, p256dh, auth
+                    FROM push_subscriptions
+                    WHERE role = 'super_admin'
+                    """
+                )
+            )
+            rows = [(str(r[0]), str(r[1]), str(r[2])) for r in result.fetchall()]
+        await _dispatch_to_rows(
+            db_manager,
+            settings,
+            rows=rows,
+            title=title,
+            body=body,
+            url=url,
+            tag=tag,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("send_push_to_super_admins failed: %s", exc)
+
+
+def schedule_push_to_super_admins(
+    request: Request,
+    *,
+    title: str,
+    body: str,
+    url: str = "/super-admin",
+    tag: str = "super-admin-utr",
+) -> None:
+    """Fire-and-forget background task to push to all super_admin subscriptions."""
+    db_manager = getattr(request.app.state, "db", None)
+    settings = getattr(request.app.state, "settings", None)
+    if db_manager is None or settings is None or not _has_vapid_keys(settings):
+        return
+    asyncio.create_task(
+        send_push_to_super_admins(
+            db_manager,
+            settings,
+            title=title,
+            body=body,
+            url=url,
+            tag=tag,
         )
     )

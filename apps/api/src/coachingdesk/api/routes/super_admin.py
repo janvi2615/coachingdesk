@@ -18,6 +18,7 @@ from coachingdesk.db.subscriptions_repo import (
     list_all_payment_logs_for_super_admin,
     set_institute_lock,
 )
+from coachingdesk.services.push_notifications import schedule_push_to_role
 
 router = APIRouter(prefix="/v1/super-admin", tags=["super-admin"])
 
@@ -241,6 +242,7 @@ async def super_admin_unlock_institute(
 
 @router.post("/institutes/{institute_id}/approve-upi", response_model=InstituteActionResponse)
 async def super_admin_approve_upi(
+    request: Request,
     institute_id: UUID,
     admin_user: Annotated[AuthenticatedUser, Depends(require_super_admin)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -260,6 +262,15 @@ async def super_admin_approve_upi(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+
+    schedule_push_to_role(
+        request,
+        institute_id=institute_id,
+        roles=["owner"],
+        title="Subscription Payment Approved",
+        body="Your coaching subscription payment has been verified and activated.",
+        url="/billing",
+    )
 
     return InstituteActionResponse(
         institute_id=snap.institute_id,

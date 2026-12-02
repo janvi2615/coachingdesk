@@ -104,10 +104,10 @@ export function NotificationBell({
   }
 
   function renderIcon(type: string) {
-    if (type === "fee_proof" || type === "payroll") {
+    if (type === "fee_proof" || type === "payroll" || type === "subscription_utr") {
       return <IndianRupee className="h-4 w-4 text-amber-600" />;
     }
-    if (type === "fee_paid") {
+    if (type === "fee_paid" || type === "subscription_approved") {
       return <CheckCircle2 className="h-4 w-4 text-emerald-600" />;
     }
     return <FileText className="h-4 w-4 text-indigo-600" />;

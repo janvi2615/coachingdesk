@@ -1697,6 +1697,7 @@ export function OwnerDashboard({
         onNotificationNavigate={(url) => {
           if (url === "/fees") setActiveTab("fees");
           else if (url === "/notices") setActiveTab("notices");
+          else if (url === "/billing" || url === "/subscription") setActiveTab("billing");
         }}
         onSignOut={onSignOut}
       />

@@ -1848,7 +1848,7 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
         """
         CREATE TABLE IF NOT EXISTS push_subscriptions (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            institute_id UUID NOT NULL,
+            institute_id UUID,
             user_id TEXT NOT NULL,
             role TEXT NOT NULL,
             endpoint TEXT NOT NULL UNIQUE,
@@ -1873,6 +1873,15 @@ async def ensure_runtime_schema_updates(db_manager: DatabaseManager) -> None:
                     await push_session.execute(text(sql))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not ensure push_subscriptions runtime schema: %s", exc)
+
+    try:
+        async with db_manager.session_factory() as push_alter_session:
+            async with push_alter_session.begin():
+                await push_alter_session.execute(
+                    text("ALTER TABLE push_subscriptions ALTER COLUMN institute_id DROP NOT NULL;")
+                )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not drop NOT NULL on push_subscriptions.institute_id: %s", exc)
 
     # PRO SPRINT 2: Enquiries (class_level, demo_date, statuses) & Weekly Batch Timetable
     pro2_statements = [

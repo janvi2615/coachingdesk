@@ -34,6 +34,7 @@ from coachingdesk.db.subscriptions_repo import (
     list_institute_subscription_payments,
     submit_upi_payment_proof,
 )
+from coachingdesk.services.push_notifications import schedule_push_to_super_admins
 
 router = APIRouter(prefix="/v1", tags=["subscriptions"])
 webhook_router = APIRouter(prefix="/v1", tags=["webhooks"])
@@ -429,6 +430,17 @@ async def submit_upi_subscription_proof(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+    schedule_push_to_super_admins(
+        request,
+        title="New Owner Subscription UTR",
+        body=(
+            f"{ctx.institute_name} submitted UTR {clean_utr} "
+            f"(₹{amount_inr:.0f}). Tap to review & approve."
+        ),
+        url="/super-admin?tab=approvals",
+        tag=f"super-admin-utr-{clean_utr}",
+    )
 
     raw_payments = await list_institute_subscription_payments(session, ctx.institute_id)
     razorpay_enabled = _is_razorpay_configured(settings)

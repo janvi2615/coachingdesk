@@ -11,7 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_current_user, get_db_session
 from coachingdesk.core.security import AuthenticatedUser
-from coachingdesk.db.models import Notice, StaffPayrollRecord, Student, StudentFee
+from coachingdesk.db.models import (
+    Institute,
+    Notice,
+    StaffPayrollRecord,
+    Student,
+    StudentFee,
+    SubscriptionPayment,
+)
 from coachingdesk.db.repositories import get_active_membership
 from coachingdesk.db.session import set_rls_context
 from coachingdesk.services.push_notifications import upsert_push_subscription
@@ -92,6 +99,14 @@ def _normalize_push_role(membership_role: str) -> str:
     return membership_role
 
 
+def _is_super_admin_user(request: Request, current_user: AuthenticatedUser) -> bool:
+    if current_user.role == "super_admin":
+        return True
+    settings = request.app.state.settings
+    user_email = (current_user.email or "").strip().lower()
+    return bool(user_email and user_email in settings.super_admin_email_set)
+
+
 @router.get("/vapid-public-key", response_model=VapidPublicKeyResponse)
 async def get_vapid_public_key(request: Request) -> VapidPublicKeyResponse:
     """Return the server's VAPID public key for browser push subscription."""
@@ -101,12 +116,13 @@ async def get_vapid_public_key(request: Request) -> VapidPublicKeyResponse:
 
 @router.post("/subscribe", response_model=SubscribePushResponse)
 async def subscribe_push_notifications(
+    request: Request,
     payload: SubscribePushRequest,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     x_institute_id: Annotated[str | None, Header(alias="X-Institute-Id")] = None,
 ) -> SubscribePushResponse:
-    """Save or update a Web Push subscription for the logged-in owner, teacher, or student."""
+    """Save or update a Web Push subscription for super_admin, owner, teacher, or student."""
     if current_user.role == "student":
         resolved = await _resolve_student_identity(session, current_user)
         if resolved is None:
@@ -130,6 +146,17 @@ async def subscribe_push_notifications(
         str(payload.institute_id) if payload.institute_id is not None else ""
     )
     if not raw_institute_id:
+        if _is_super_admin_user(request, current_user):
+            await upsert_push_subscription(
+                session,
+                institute_id=None,
+                user_id=str(current_user.user_id),
+                role="super_admin",
+                endpoint=payload.endpoint,
+                p256dh=payload.keys.p256dh,
+                auth=payload.keys.auth,
+            )
+            return SubscribePushResponse(status="subscribed", role="super_admin")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing X-Institute-Id header",
@@ -169,6 +196,7 @@ async def subscribe_push_notifications(
 
 @router.get("/feed", response_model=NotificationFeedResponse)
 async def get_notification_feed(
+    request: Request,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     x_institute_id: Annotated[str | None, Header(alias="X-Institute-Id")] = None,
@@ -243,8 +271,41 @@ async def get_notification_feed(
         unread_count = sum(1 for item in items if item.is_unread)
         return NotificationFeedResponse(items=items[:15], unread_count=unread_count)
 
-    # Staff / Owner / Teacher
+    # Platform Super Admin (no X-Institute-Id required)
     if not x_institute_id or not x_institute_id.strip():
+        if _is_super_admin_user(request, current_user):
+            user_email = (current_user.email or "").strip().lower()
+            await set_rls_context(
+                session,
+                user_id=current_user.user_id,
+                user_email=user_email,
+                super_admin=True,
+            )
+            pending_rows = (
+                await session.execute(
+                    select(SubscriptionPayment, Institute.name)
+                    .join(Institute, Institute.id == SubscriptionPayment.institute_id)
+                    .where(SubscriptionPayment.status == "pending_verification")
+                    .order_by(desc(SubscriptionPayment.created_at))
+                    .limit(20)
+                )
+            ).all()
+            for pay, inst_name in pending_rows:
+                items.append(
+                    NotificationFeedItem(
+                        id=f"sub-utr-{pay.id}",
+                        title="New Owner Subscription UTR",
+                        body=(
+                            f"{inst_name} submitted UTR {pay.payment_id} "
+                            f"(₹{float(pay.amount_inr):.0f}). Tap to review & approve."
+                        ),
+                        url="/super-admin?tab=approvals",
+                        type="subscription_utr",
+                        created_at=pay.created_at,
+                        is_unread=True,
+                    )
+                )
+            return NotificationFeedResponse(items=items, unread_count=len(items))
         return NotificationFeedResponse(items=[], unread_count=0)
     try:
         institute_uuid = UUID(x_institute_id.strip())
@@ -291,6 +352,36 @@ async def get_notification_feed(
                     url="/fees",
                     type="fee_proof",
                     created_at=ts,
+                    is_unread=True,
+                )
+            )
+
+    if membership.role == "owner":
+        sub_rows = (
+            await session.execute(
+                select(SubscriptionPayment)
+                .where(
+                    SubscriptionPayment.institute_id == institute_uuid,
+                    SubscriptionPayment.provider == "upi",
+                    SubscriptionPayment.status == "paid",
+                    SubscriptionPayment.created_at >= recent_cutoff,
+                )
+                .order_by(desc(SubscriptionPayment.created_at))
+                .limit(3)
+            )
+        ).scalars().all()
+        for sub_pay in sub_rows:
+            items.append(
+                NotificationFeedItem(
+                    id=f"sub-paid-{sub_pay.id}",
+                    title="Subscription Payment Approved",
+                    body=(
+                        f"UTR {sub_pay.payment_id} (₹{float(sub_pay.amount_inr):.0f}) "
+                        "verified & subscription activated."
+                    ),
+                    url="/billing",
+                    type="subscription_approved",
+                    created_at=sub_pay.created_at,
                     is_unread=True,
                 )
             )

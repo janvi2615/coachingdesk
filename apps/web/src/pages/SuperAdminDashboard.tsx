@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Building2,
@@ -15,6 +15,8 @@ import {
   Unlock,
 } from "lucide-react";
 
+import { NotificationBell } from "../components/NotificationBell";
+import { PushPermissionBanner } from "../components/PushPermissionBanner";
 import {
   fetchSuperAdminOverview,
   superAdminApproveUpi,
@@ -69,6 +71,7 @@ export function SuperAdminDashboard({
   const [searchQuery, setSearchQuery] = useState("");
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const pendingApprovalsRef = useRef<HTMLElement | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -164,6 +167,20 @@ export function SuperAdminDashboard({
     [overview],
   );
 
+  const handleNotificationNavigate = useCallback(
+    (_url: string) => {
+      void loadOverview().then(() => {
+        window.setTimeout(() => {
+          pendingApprovalsRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        }, 80);
+      });
+    },
+    [loadOverview],
+  );
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
@@ -233,6 +250,10 @@ export function SuperAdminDashboard({
           </div>
 
           <div className="flex items-center gap-2">
+            <NotificationBell
+              accessToken={accessToken}
+              onNavigateUrl={handleNotificationNavigate}
+            />
             <button
               type="button"
               onClick={() => void loadOverview()}
@@ -263,6 +284,7 @@ export function SuperAdminDashboard({
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+        <PushPermissionBanner accessToken={accessToken} />
         {toast && (
           <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900">
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -322,7 +344,11 @@ export function SuperAdminDashboard({
 
         {/* Pending UPI Verifications */}
         {pendingUpiLogs.length > 0 && (
-          <section className="rounded-3xl border border-indigo-200 bg-indigo-50/50 p-5 shadow-2xs">
+          <section
+            id="pending-upi-approvals"
+            ref={pendingApprovalsRef}
+            className="rounded-3xl border border-indigo-200 bg-indigo-50/50 p-5 shadow-2xs"
+          >
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-['Plus_Jakarta_Sans',sans-serif] text-base font-extrabold text-indigo-950">
                 Pending UPI Verifications ({pendingUpiLogs.length})
