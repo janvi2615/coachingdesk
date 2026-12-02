@@ -3,6 +3,7 @@ export interface PublicEnvConfig {
   supabaseAnonKey: string;
   apiBaseUrl: string;
   publicAppUrl: string;
+  platformUpiId: string;
   isSupabaseConfigured: boolean;
 }
 
@@ -52,6 +53,7 @@ export function getPublicEnv(): PublicEnvConfig {
   ).trim();
   const apiBaseUrl = resolveApiBaseUrl(configuredApiUrl);
   const publicAppUrl = (import.meta.env.VITE_PUBLIC_APP_URL ?? "").trim().replace(/\/+$/, "");
+  const platformUpiId = (import.meta.env.VITE_PLATFORM_UPI_ID ?? "").trim();
 
   const isSupabaseConfigured =
     Boolean(supabaseUrl) &&
@@ -64,6 +66,7 @@ export function getPublicEnv(): PublicEnvConfig {
     supabaseAnonKey,
     apiBaseUrl,
     publicAppUrl,
+    platformUpiId,
     isSupabaseConfigured,
   };
 }

@@ -59,9 +59,9 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
       manual_lock: false,
       days_remaining: 0,
       is_blocked: true,
-      monthly_price_inr: 499,
+      monthly_price_inr: 500,
       yearly_price_inr: 4999,
-      platform_upi_id: "coachingdesk@upi",
+      platform_upi_id: "merchant@okaxis",
       razorpay_key_id: "",
       payments: [],
     };
@@ -96,9 +96,9 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
       manual_lock: false,
       days_remaining: 0,
       is_blocked: true,
-      monthly_price_inr: 499,
+      monthly_price_inr: 500,
       yearly_price_inr: 4999,
-      platform_upi_id: "coachingdesk@upi",
+      platform_upi_id: "merchant@okaxis",
       razorpay_key_id: "rzp_live_123",
       payments: [],
     };
@@ -149,6 +149,126 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     expect(screen.getByText("Payment Under Verification")).toBeInTheDocument();
     expect(screen.getByText("432198765432")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Refresh Status/i })).toBeInTheDocument();
+  });
+
+  it("shows configuration alert when platform_upi_id is empty and supports QR + Submit Payment for Verification flow", async () => {
+    const emptyUpiSub: SubscriptionStatusResponse = {
+      institute_id: "inst-1",
+      plan_code: "trial_60d",
+      status: "expired",
+      trial_started_at: "2026-09-01T00:00:00Z",
+      trial_ends_at: "2026-10-31T00:00:00Z",
+      current_period_ends_at: null,
+      manual_lock: false,
+      days_remaining: 0,
+      is_blocked: true,
+      monthly_price_inr: 500,
+      yearly_price_inr: 4999,
+      platform_upi_id: "",
+      razorpay_key_id: "",
+      payments: [],
+    };
+
+    const { rerender } = render(
+      <OwnerPaywallScreen
+        instituteId="inst-1"
+        instituteName="Apex Science Academy"
+        accessToken="tok"
+        subscription={emptyUpiSub}
+        onUnlocked={vi.fn()}
+        onRefreshStatus={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("UPI Payment Configuration Missing")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pay via UPI/i })).toBeDisabled();
+
+    const configuredSub: SubscriptionStatusResponse = {
+      ...emptyUpiSub,
+      platform_upi_id: "merchant@okaxis",
+    };
+    const onUnlocked = vi.fn();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          order_id: "upi_cd_test123",
+          amount_inr: 500,
+          currency: "INR",
+          plan_code: "pro_monthly",
+          provider: "upi",
+          razorpay_key_id: "",
+          upi_id: "merchant@okaxis",
+          upi_link: "upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR",
+          institute_id: "inst-1",
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...configuredSub,
+          status: "pending_verification",
+          is_blocked: true,
+          payments: [
+            {
+              id: "p-1",
+              provider: "upi",
+              order_id: "upi_cd_test123",
+              payment_id: "432198765432",
+              amount_inr: 500,
+              currency: "INR",
+              status: "pending_verification",
+              plan_code: "pro_monthly",
+              created_at: "2026-12-01T00:00:00Z",
+            },
+          ],
+        }),
+      } as Response);
+
+    rerender(
+      <OwnerPaywallScreen
+        instituteId="inst-1"
+        instituteName="Apex Science Academy"
+        accessToken="tok"
+        subscription={configuredSub}
+        onUnlocked={onUnlocked}
+        onRefreshStatus={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /Pay via UPI/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("merchant@okaxis")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Copy/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open UPI App/i })).toHaveAttribute(
+      "href",
+      "upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR",
+    );
+
+    const submitBtn = screen.getByRole("button", { name: /Submit Payment for Verification/i });
+    expect(submitBtn).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/432198765432/i), "432198765432");
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(onUnlocked).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "pending_verification",
+          is_blocked: true,
+        }),
+      );
+    });
+
+    fetchMock.mockRestore();
   });
 
   it("renders neutral maintenance screen for Teachers and Students without billing text", () => {

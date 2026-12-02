@@ -1,5 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
+import { getPublicEnv } from "../lib/env";
 import { uploadCoachingAsset } from "../lib/storage";
 import {
   createSubscriptionCheckout,
@@ -107,6 +109,12 @@ export function OwnerPaywallScreen({
 
   const monthlyPrice = subscription.monthly_price_inr || 499;
   const yearlyPrice = subscription.yearly_price_inr || 4999;
+  const configuredPlatformUpiId = (
+    subscription.platform_upi_id ||
+    getPublicEnv().platformUpiId ||
+    ""
+  ).trim();
+  const hasPlatformUpi = Boolean(configuredPlatformUpiId);
   const hasRazorpay = Boolean(subscription.razorpay_key_id && subscription.razorpay_key_id.trim());
   const isPendingVerification = subscription.status === "pending_verification";
   const latestPendingPayment = subscription.payments.find(
@@ -174,6 +182,12 @@ export function OwnerPaywallScreen({
   }
 
   async function handleStartUpiCheckout() {
+    if (!hasPlatformUpi) {
+      setError(
+        "Platform UPI ID is not configured (PLATFORM_UPI_ID is empty). Please contact support or use Razorpay.",
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     setInfoMsg(null);
@@ -182,7 +196,20 @@ export function OwnerPaywallScreen({
         plan_code: selectedPlan,
         provider: "upi",
       });
-      setUpiCheckout(order);
+      const resolvedUpiId = (order.upi_id || configuredPlatformUpiId).trim();
+      if (!resolvedUpiId) {
+        throw new Error(
+          "Platform UPI ID is not configured on this server. Please contact support.",
+        );
+      }
+      const resolvedUpiLink =
+        order.upi_link ||
+        `upi://pay?pa=${encodeURIComponent(resolvedUpiId).replace(/%40/g, "@")}&pn=CoachingDesk&am=${order.amount_inr.toFixed(2)}&cu=INR`;
+      setUpiCheckout({
+        ...order,
+        upi_id: resolvedUpiId,
+        upi_link: resolvedUpiLink,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not initialize UPI payment.");
     } finally {
@@ -410,36 +437,53 @@ export function OwnerPaywallScreen({
             </div>
 
             {!upiCheckout ? (
-              <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
-                {hasRazorpay && (
+              <>
+                {!hasPlatformUpi && (
+                  <div
+                    role="alert"
+                    className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-900"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div>
+                      <p className="font-bold">UPI Payment Configuration Missing</p>
+                      <p className="mt-0.5 text-amber-800">
+                        <code>PLATFORM_UPI_ID</code> is not configured on the server. Please contact
+                        CoachingDesk support{hasRazorpay ? " or use Razorpay below" : ""}.
+                      </p>
+                    </div>
+                  </div>
+                )}
+                <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+                  {hasRazorpay && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStartRazorpay()}
+                      className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-60"
+                    >
+                      {busy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <CreditCard className="h-4 w-4" />
+                      )}
+                      Pay via Razorpay
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void handleStartRazorpay()}
-                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-60"
+                    disabled={busy || !hasPlatformUpi}
+                    onClick={() => void handleStartUpiCheckout()}
+                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {busy ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
-                      <CreditCard className="h-4 w-4" />
+                      <QrCode className="h-4 w-4" />
                     )}
-                    Pay via Razorpay
+                    Pay via UPI
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleStartUpiCheckout()}
-                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60"
-                >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <QrCode className="h-4 w-4" />
-                  )}
-                  Pay via UPI
-                </button>
-              </div>
+                </div>
+              </>
             ) : (
               <form
                 onSubmit={(e) => void handleSubmitUpiProof(e)}
@@ -564,7 +608,7 @@ export function OwnerPaywallScreen({
                       ) : (
                         <ShieldCheck className="h-4 w-4" />
                       )}
-                      Submit UTR for Verification
+                      Submit Payment for Verification
                     </button>
                   </div>
                 </div>

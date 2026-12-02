@@ -521,3 +521,128 @@ def test_razorpay_hmac_verification_and_super_admin_upi_approval(monkeypatch) ->
     assert approve_res.status_code == 200
     assert approve_res.json()["status"] == "active"
     assert approve_res.json()["is_blocked"] is False
+
+
+def test_platform_upi_id_and_env_pricing_no_hardcoded_fallback(monkeypatch) -> None:  # noqa: ANN001
+    default_settings = Settings(_env_file=None)
+    assert default_settings.platform_upi_id == ""
+
+    owner_id = uuid4()
+    inst_id = uuid4()
+    now = datetime.now(UTC)
+
+    async def _fake_membership(session, *, user_id, institute_id):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            institute_id=institute_id,
+            institute_name="Apex Academy",
+            institute_slug="apex-academy",
+            role="owner",
+        )
+
+    async def _fake_get_sub(session, institute_id):  # noqa: ANN001, ANN202
+        return SubscriptionSnapshot(
+            institute_id=institute_id,
+            plan_code="trial_60d",
+            status="expired",
+            trial_started_at=now - timedelta(days=65),
+            trial_ends_at=now - timedelta(days=5),
+            current_period_ends_at=None,
+            manual_lock=False,
+            days_remaining=0,
+            is_blocked=True,
+            last_payment_id="",
+        )
+
+    async def _fake_list_payments(session, institute_id):  # noqa: ANN001, ANN202
+        return []
+
+    async def _fake_create_order(session, **kwargs):  # noqa: ANN001, ANN202
+        return SubscriptionPaymentRecord(
+            id=uuid4(),
+            institute_id=kwargs["institute_id"],
+            institute_name="Apex Academy",
+            provider=kwargs["provider"],
+            order_id=kwargs["order_id"],
+            payment_id="",
+            amount_inr=float(kwargs["amount_inr"]),
+            currency="INR",
+            status="created",
+            plan_code=kwargs["plan_code"],
+            created_at=now,
+        )
+
+    monkeypatch.setattr("coachingdesk.api.deps.get_active_membership", _fake_membership)
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.get_or_create_institute_subscription",
+        _fake_get_sub,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.list_institute_subscription_payments",
+        _fake_list_payments,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.subscriptions.create_subscription_payment_order",
+        _fake_create_order,
+    )
+
+    owner_tok = _issue_token(owner_id, "owner@apex.in")
+    headers = {"Authorization": f"Bearer {owner_tok}", "X-Institute-Id": str(inst_id)}
+
+    # 1. Empty PLATFORM_UPI_ID must return empty string and reject UPI checkout with 503
+    unconfigured_app = create_app(
+        Settings(
+            _env_file=None,
+            supabase_url=TEST_SUPABASE_URL,
+            supabase_jwt_secret=TEST_SECRET,
+            subscription_monthly_price_inr=500,
+        )
+    )
+
+    async def _override_db():  # noqa: ANN202
+        yield _StubSession()
+
+    unconfigured_app.dependency_overrides[get_db_session] = _override_db
+    unconfigured_client = TestClient(unconfigured_app)
+
+    status_res = unconfigured_client.get("/v1/subscription", headers=headers)
+    assert status_res.status_code == 200
+    assert status_res.json()["platform_upi_id"] == ""
+    assert status_res.json()["monthly_price_inr"] == 500
+
+    checkout_empty = unconfigured_client.post(
+        "/v1/subscription/checkout",
+        json={"plan_code": "pro_monthly", "provider": "upi"},
+        headers=headers,
+    )
+    assert checkout_empty.status_code == 503
+
+    # 2. Configured PLATFORM_UPI_ID must return exact value and dynamic UPI QR link
+    configured_app = create_app(
+        Settings(
+            _env_file=None,
+            supabase_url=TEST_SUPABASE_URL,
+            supabase_jwt_secret=TEST_SECRET,
+            platform_upi_id="merchant@okaxis",
+            subscription_monthly_price_inr=500,
+            subscription_yearly_price_inr=5000,
+        )
+    )
+    configured_app.dependency_overrides[get_db_session] = _override_db
+    configured_client = TestClient(configured_app)
+
+    status_ok = configured_client.get("/v1/subscription", headers=headers)
+    assert status_ok.status_code == 200
+    assert status_ok.json()["platform_upi_id"] == "merchant@okaxis"
+    assert status_ok.json()["monthly_price_inr"] == 500
+    assert status_ok.json()["yearly_price_inr"] == 5000
+
+    checkout_ok = configured_client.post(
+        "/v1/subscription/checkout",
+        json={"plan_code": "pro_monthly", "provider": "upi"},
+        headers=headers,
+    )
+    assert checkout_ok.status_code == 200
+    body = checkout_ok.json()
+    assert body["upi_id"] == "merchant@okaxis"
+    assert body["amount_inr"] == 500
+    assert body["upi_link"].startswith("upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR")

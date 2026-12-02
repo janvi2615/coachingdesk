@@ -212,7 +212,7 @@ async def read_institute_subscription(
         snap,
         monthly_price_inr=settings.subscription_monthly_price_inr if is_owner else 0,
         yearly_price_inr=settings.subscription_yearly_price_inr if is_owner else 0,
-        platform_upi_id=settings.platform_upi_id if is_owner else "",
+        platform_upi_id=settings.platform_upi_id.strip() if is_owner else "",
         razorpay_key_id=(settings.razorpay_key_id or "").strip() if (is_owner and razorpay_enabled) else "",
         payments=payments,
     )
@@ -234,9 +234,19 @@ async def create_subscription_checkout(
     )
 
     razorpay_enabled = _is_razorpay_configured(settings)
-    upi_id = settings.platform_upi_id.strip() or "coachingdesk@upi"
+    upi_id = settings.platform_upi_id.strip()
+    if payload.provider == "upi" and not upi_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Platform UPI ID is not configured on this server. Please set PLATFORM_UPI_ID or contact support.",
+        )
+
     note = quote(f"CoachingDesk {payload.plan_code} - {ctx.institute_name[:28]}")
-    upi_link = f"upi://pay?pa={quote(upi_id)}&pn=CoachingDesk&am={amount_inr:.2f}&cu=INR&tn={note}"
+    upi_link = (
+        f"upi://pay?pa={quote(upi_id, safe='@')}&pn=CoachingDesk&am={amount_inr:.2f}&cu=INR&tn={note}"
+        if upi_id
+        else ""
+    )
 
     if payload.provider == "razorpay":
         if not razorpay_enabled or settings.razorpay_key_secret is None:
@@ -353,7 +363,7 @@ async def verify_subscription_payment(
         snap,
         monthly_price_inr=settings.subscription_monthly_price_inr,
         yearly_price_inr=settings.subscription_yearly_price_inr,
-        platform_upi_id=settings.platform_upi_id,
+        platform_upi_id=settings.platform_upi_id.strip(),
         razorpay_key_id=(settings.razorpay_key_id or "").strip(),
         payments=[
             SubscriptionPaymentItem(
@@ -417,7 +427,7 @@ async def submit_upi_subscription_proof(
         snap,
         monthly_price_inr=settings.subscription_monthly_price_inr,
         yearly_price_inr=settings.subscription_yearly_price_inr,
-        platform_upi_id=settings.platform_upi_id,
+        platform_upi_id=settings.platform_upi_id.strip(),
         razorpay_key_id=(settings.razorpay_key_id or "").strip() if razorpay_enabled else "",
         payments=[
             SubscriptionPaymentItem(
