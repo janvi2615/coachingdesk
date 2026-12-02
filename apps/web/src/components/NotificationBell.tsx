@@ -114,7 +114,7 @@ export function NotificationBell({
   }
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative overflow-visible">
       <button
         type="button"
         aria-label="Notifications"
@@ -137,7 +137,7 @@ export function NotificationBell({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-50 mt-2 w-[min(90vw,360px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div className="fixed left-3 right-3 top-16 z-50 max-h-[75vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-full sm:mt-2 sm:w-80">
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">Notifications</h3>
@@ -185,15 +185,15 @@ export function NotificationBell({
                     {renderIcon(item.type)}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-xs font-bold text-slate-900">{item.title}</p>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="break-words text-xs font-bold text-slate-900">{item.title}</p>
                       {item.created_at && (
                         <span className="shrink-0 text-[10px] font-medium text-slate-400">
                           {formatRelativeTime(item.created_at)}
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">{item.body}</p>
+                    <p className="mt-0.5 break-words text-xs text-slate-600">{item.body}</p>
                   </div>
                   {item.is_unread && (
                     <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-indigo-600" />

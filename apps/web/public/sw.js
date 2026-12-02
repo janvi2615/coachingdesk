@@ -57,9 +57,10 @@ self.addEventListener("push", (event) => {
       body: payload.body,
       icon: "/icons/icon-192.svg",
       badge: "/icons/icon-192.svg",
-      vibrate: [180, 90, 180],
+      vibrate: [200, 100, 200],
       tag: payload.tag,
       renotify: true,
+      requireInteraction: false,
       data: {
         url: payload.url,
       },

@@ -54,8 +54,8 @@ export function TopBar({
   }
 
   return (
-    <header className="sticky top-0 z-30 max-w-full border-b border-slate-200/80 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-6 sm:py-3">
+    <header className="sticky top-0 z-30 max-w-full overflow-visible border-b border-slate-200/80 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 overflow-visible px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-6 sm:py-3">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm sm:h-10 sm:w-10">
             <GraduationCap className="h-5 w-5" />
@@ -86,7 +86,7 @@ export function TopBar({
           </div>
         </div>
 
-        <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5 sm:flex-nowrap sm:gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5 overflow-visible sm:flex-nowrap sm:gap-2">
           <div className="hidden sm:block">
             <InstallAppButton />
           </div>
