@@ -17,7 +17,9 @@ import { getPublicInviteContext } from "./lib/operationsClient";
 import {
   fetchInstituteSubscription,
   fetchSuperAdminAuthStatus,
+  getOwnerFallbackMode,
   getStoredSuperAdminToken,
+  setOwnerFallbackMode,
   setStoredSuperAdminToken,
 } from "./lib/subscriptionClient";
 import { getSupabaseClient } from "./lib/supabase";
@@ -272,7 +274,9 @@ export function App() {
   const [superAdminVerified, setSuperAdminVerified] = useState<boolean>(() =>
     Boolean(getStoredSuperAdminToken()),
   );
-  const [superAdminOwnerFallback, setSuperAdminOwnerFallback] = useState<boolean>(false);
+  const [superAdminOwnerFallback, setSuperAdminOwnerFallback] = useState<boolean>(() =>
+    getOwnerFallbackMode(),
+  );
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(
     null,
   );
@@ -353,6 +357,7 @@ export function App() {
     setSubscriptionCheckedInstituteId(null);
     setAutoLoginError(null);
     setStoredSuperAdminToken(null);
+    setOwnerFallbackMode(false);
     setSuperAdminPhoneRequired(null);
     setSuperAdminVerified(false);
     setSuperAdminOwnerFallback(false);
@@ -713,12 +718,17 @@ export function App() {
         return;
       }
 
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: params.email,
         password: params.password,
       });
       if (error) {
         throw new Error(error.message);
+      }
+      if (data.session?.access_token) {
+        setAccessToken(data.session.access_token);
+        setAuthReady(true);
+        void loadMe(data.session.access_token, "supabase");
       }
     } catch (err) {
       authChannelRef.current = null;
@@ -796,22 +806,6 @@ export function App() {
     };
   }, [refreshSubscription]);
 
-  if (publicPayFeeId) {
-    return (
-      <PublicFeePayPage
-        feeId={publicPayFeeId}
-        onGoToPortal={() => {
-          clearUrlQueryParams();
-          setPublicPayFeeId(null);
-        }}
-      />
-    );
-  }
-
-  if (!authReady) {
-    return <LoadingScreen message="Checking login session..." />;
-  }
-
   useEffect(() => {
     if (!accessToken || !meData?.is_super_admin || superAdminOwnerFallback) {
       return;
@@ -839,6 +833,22 @@ export function App() {
       cancelled = true;
     };
   }, [accessToken, meData?.is_super_admin, superAdminOwnerFallback]);
+
+  if (publicPayFeeId) {
+    return (
+      <PublicFeePayPage
+        feeId={publicPayFeeId}
+        onGoToPortal={() => {
+          clearUrlQueryParams();
+          setPublicPayFeeId(null);
+        }}
+      />
+    );
+  }
+
+  if (!authReady) {
+    return <LoadingScreen message="Checking login session..." />;
+  }
 
   if (studentSession) {
     if (subscriptionLockTriggered) {
@@ -907,7 +917,9 @@ export function App() {
         <SuperAdminDashboard
           userEmail={meData.user.email ?? null}
           accessToken={accessToken}
+          isSuperAdmin={meData.is_super_admin}
           onExitSuperAdmin={() => {
+            setOwnerFallbackMode(true);
             setSuperAdminOwnerFallback(true);
             setIsSuperAdminRoute(false);
             if (typeof window !== "undefined") {
@@ -916,6 +928,7 @@ export function App() {
           }}
           onLockSuperAdmin={() => {
             setStoredSuperAdminToken(null);
+            setOwnerFallbackMode(false);
             setSuperAdminVerified(false);
             setSuperAdminPhoneRequired(true);
             setSuperAdminOwnerFallback(false);
@@ -938,6 +951,7 @@ export function App() {
         accessToken={accessToken}
         userEmail={meData.user.email ?? null}
         onVerified={() => {
+          setOwnerFallbackMode(false);
           setSuperAdminVerified(true);
           setSuperAdminOwnerFallback(false);
           setIsSuperAdminRoute(true);
@@ -947,6 +961,7 @@ export function App() {
         }}
         onFallbackToOwner={() => {
           setStoredSuperAdminToken(null);
+          setOwnerFallbackMode(true);
           setSuperAdminVerified(false);
           setSuperAdminOwnerFallback(true);
           setIsSuperAdminRoute(false);
@@ -964,11 +979,21 @@ export function App() {
       <SuperAdminDashboard
         userEmail={meData.user.email ?? null}
         accessToken={accessToken}
+        isSuperAdmin={meData.is_super_admin}
         onExitSuperAdmin={() => {
+          setOwnerFallbackMode(true);
+          setSuperAdminOwnerFallback(true);
           setIsSuperAdminRoute(false);
           if (typeof window !== "undefined") {
             window.history.replaceState({}, "", "/");
           }
+        }}
+        onLockSuperAdmin={() => {
+          setStoredSuperAdminToken(null);
+          setOwnerFallbackMode(false);
+          setSuperAdminVerified(false);
+          setSuperAdminPhoneRequired(true);
+          setSuperAdminOwnerFallback(false);
         }}
         onSignOut={() => void handleSignOut()}
       />

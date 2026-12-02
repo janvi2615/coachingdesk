@@ -12,6 +12,29 @@ import type {
 } from "../types/api";
 
 const SUPER_ADMIN_TOKEN_STORAGE_KEY = "coachingdesk_super_admin_token";
+const OWNER_FALLBACK_MODE_KEY = "ownerFallbackMode";
+
+export function getOwnerFallbackMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage.getItem(OWNER_FALLBACK_MODE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setOwnerFallbackMode(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (enabled) {
+      window.sessionStorage.setItem(OWNER_FALLBACK_MODE_KEY, "true");
+    } else {
+      window.sessionStorage.removeItem(OWNER_FALLBACK_MODE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
 
 export function getStoredSuperAdminToken(): string | null {
   if (typeof window === "undefined") return null;

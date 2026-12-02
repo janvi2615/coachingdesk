@@ -1,4 +1,4 @@
-const CACHE_NAME = "coachingdesk-shell-v3";
+const CACHE_NAME = "coachingdesk-shell-v4";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -145,7 +145,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => caches.match("/index.html"));
+        .catch(() => Response.error());
     }),
   );
 });

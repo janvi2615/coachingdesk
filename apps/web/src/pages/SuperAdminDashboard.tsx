@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
   Building2,
@@ -8,11 +8,13 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Phone,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Unlock,
+  UserCheck,
 } from "lucide-react";
 
 import { NotificationBell } from "../components/NotificationBell";
@@ -20,17 +22,20 @@ import { PushPermissionBanner } from "../components/PushPermissionBanner";
 import {
   ApiHttpError,
   fetchSuperAdminOverview,
+  setOwnerFallbackMode,
   setStoredSuperAdminToken,
   superAdminApproveUpi,
   superAdminExtendTrial,
   superAdminLockInstitute,
   superAdminUnlockInstitute,
+  verifySuperAdminPhone,
 } from "../lib/subscriptionClient";
 import type { SuperAdminInstituteItem, SuperAdminOverviewResponse } from "../types/api";
 
 interface SuperAdminDashboardProps {
   userEmail: string | null;
   accessToken: string;
+  isSuperAdmin?: boolean;
   onExitSuperAdmin: () => void;
   onLockSuperAdmin?: () => void;
   onSignOut: () => Promise<void> | void;
@@ -65,6 +70,7 @@ const STATUS_BADGE: Record<
 export function SuperAdminDashboard({
   userEmail,
   accessToken,
+  isSuperAdmin = false,
   onExitSuperAdmin,
   onLockSuperAdmin,
   onSignOut,
@@ -72,6 +78,10 @@ export function SuperAdminDashboard({
   const [overview, setOverview] = useState<SuperAdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [needsMobileVerification, setNeedsMobileVerification] = useState(false);
+  const [mobileInput, setMobileInput] = useState("");
+  const [verifyingMobile, setVerifyingMobile] = useState(false);
+  const [mobileVerifyError, setMobileVerifyError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -80,15 +90,16 @@ export function SuperAdminDashboard({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setNeedsMobileVerification(false);
     try {
       const data = await fetchSuperAdminOverview(accessToken);
       setOverview(data);
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 423) {
         setStoredSuperAdminToken(null);
+        setNeedsMobileVerification(true);
         if (onLockSuperAdmin) {
           onLockSuperAdmin();
-          return;
         }
       }
       setError(err instanceof Error ? err.message : "Failed to load Super-Admin overview.");
@@ -192,6 +203,39 @@ export function SuperAdminDashboard({
     [loadOverview],
   );
 
+  async function handleVerifyMobileSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const digits = mobileInput.replace(/\D/g, "");
+    if (digits.length < 10) {
+      setMobileVerifyError("Please enter a valid 10-digit registered mobile number.");
+      return;
+    }
+
+    setVerifyingMobile(true);
+    setMobileVerifyError(null);
+    try {
+      const result = await verifySuperAdminPhone(accessToken, digits.slice(-10));
+      if (result.verified && result.super_admin_token) {
+        setOwnerFallbackMode(false);
+        setStoredSuperAdminToken(result.super_admin_token);
+        setNeedsMobileVerification(false);
+        await loadOverview();
+        return;
+      }
+      setStoredSuperAdminToken(null);
+      setOwnerFallbackMode(true);
+      onExitSuperAdmin();
+    } catch (err) {
+      setMobileVerifyError(
+        err instanceof Error
+          ? err.message
+          : "Could not verify mobile number. Please try again.",
+      );
+    } finally {
+      setVerifyingMobile(false);
+    }
+  }
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
@@ -204,6 +248,10 @@ export function SuperAdminDashboard({
   }
 
   if (error && !overview) {
+    const showMobileGate =
+      isSuperAdmin &&
+      (needsMobileVerification || error.toLowerCase().includes("mobile verification"));
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
         <div className="w-full max-w-md rounded-3xl border border-rose-200 bg-white p-7 text-center shadow-sm">
@@ -214,24 +262,106 @@ export function SuperAdminDashboard({
             Platform Owner Access Only
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-slate-600">{error}</p>
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              onClick={onExitSuperAdmin}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
+
+          {showMobileGate ? (
+            <form
+              onSubmit={(e) => void handleVerifyMobileSubmit(e)}
+              className="mt-5 space-y-3 text-left"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Workspace
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </button>
-          </div>
+              <div>
+                <label
+                  htmlFor="platform-owner-mobile"
+                  className="block text-xs font-bold text-slate-700"
+                >
+                  10-digit Super Admin Mobile
+                </label>
+                <div className="relative mt-1.5">
+                  <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="platform-owner-mobile"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    autoComplete="tel"
+                    placeholder="Enter 10-digit Super Admin mobile"
+                    value={mobileInput}
+                    onChange={(e) =>
+                      setMobileInput(e.target.value.replace(/\D/g, "").slice(0, 10))
+                    }
+                    disabled={verifyingMobile}
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-3.5 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+              </div>
+
+              {mobileVerifyError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                  {mobileVerifyError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={verifyingMobile}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
+              >
+                {verifyingMobile ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Verifying...
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-4 w-4" />
+                    Verify &amp; Unlock Super Admin
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={verifyingMobile}
+                onClick={() => {
+                  setStoredSuperAdminToken(null);
+                  setOwnerFallbackMode(true);
+                  onExitSuperAdmin();
+                }}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+              >
+                <UserCheck className="h-4 w-4 text-sky-600" />
+                Continue as Normal Coaching Owner
+              </button>
+
+              <button
+                type="button"
+                disabled={verifyingMobile}
+                onClick={() => void onSignOut()}
+                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-slate-500 transition hover:bg-slate-50 hover:text-rose-600"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </form>
+          ) : (
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={onExitSuperAdmin}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

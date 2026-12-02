@@ -168,7 +168,7 @@ async def require_super_admin(
     """Verify Super-Admin identity, optional mobile-gate token, and enable Super-Admin RLS."""
     settings = request.app.state.settings
     user_email = (current_user.email or "").strip().lower()
-    if (settings.super_admin_phone or "").strip():
+    if settings.super_admin_phone_last10:
         if not x_super_admin_token or not verify_super_admin_access_token(
             x_super_admin_token,
             expected_user_id=current_user.user_id,
@@ -195,7 +195,7 @@ async def read_super_admin_auth_status(
     """Return whether Super Admin access requires mobile number verification."""
     settings = request.app.state.settings
     return SuperAdminAuthStatusResponse(
-        phone_verification_required=bool((settings.super_admin_phone or "").strip())
+        phone_verification_required=bool(settings.super_admin_phone_last10)
     )
 
 

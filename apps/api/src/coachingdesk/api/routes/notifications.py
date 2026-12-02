@@ -113,7 +113,7 @@ def _has_verified_super_admin_gate(
     x_super_admin_token: str | None,
 ) -> bool:
     settings = request.app.state.settings
-    if not (settings.super_admin_phone or "").strip():
+    if not settings.super_admin_phone_last10:
         return True
     if not x_super_admin_token:
         return False

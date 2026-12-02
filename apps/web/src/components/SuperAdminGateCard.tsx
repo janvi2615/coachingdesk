@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Loader2, LogOut, Phone, ShieldCheck, UserCheck } from "lucide-react";
 
 import {
+  setOwnerFallbackMode,
   setStoredSuperAdminToken,
   verifySuperAdminPhone,
 } from "../lib/subscriptionClient";
@@ -38,11 +39,13 @@ export function SuperAdminGateCard({
     try {
       const result = await verifySuperAdminPhone(accessToken, digits.slice(-10));
       if (result.verified && result.super_admin_token) {
+        setOwnerFallbackMode(false);
         setStoredSuperAdminToken(result.super_admin_token);
         onVerified();
         return;
       }
       setStoredSuperAdminToken(null);
+      setOwnerFallbackMode(true);
       onFallbackToOwner();
     } catch (err) {
       setError(
@@ -90,10 +93,11 @@ export function SuperAdminGateCard({
                 id="super-admin-phone"
                 type="tel"
                 inputMode="numeric"
+                maxLength={10}
                 autoComplete="tel"
-                placeholder="e.g. 9876543210"
+                placeholder="Enter 10-digit Super Admin mobile"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
                 disabled={submitting}
                 className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-3.5 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
               />
@@ -119,7 +123,7 @@ export function SuperAdminGateCard({
             ) : (
               <>
                 <ShieldCheck className="h-4 w-4" />
-                Verify &amp; Open Super Admin
+                Verify &amp; Unlock Super Admin
               </>
             )}
           </button>
@@ -131,6 +135,7 @@ export function SuperAdminGateCard({
             disabled={submitting}
             onClick={() => {
               setStoredSuperAdminToken(null);
+              setOwnerFallbackMode(true);
               onFallbackToOwner();
             }}
             className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
