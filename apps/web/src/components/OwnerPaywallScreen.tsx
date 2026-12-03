@@ -7,6 +7,7 @@ import {
   Copy,
   CreditCard,
   Download,
+  ExternalLink,
   ImagePlus,
   Loader2,
   Lock,
@@ -624,6 +625,15 @@ export function OwnerPaywallScreen({
                           )}
                         </button>
                       </div>
+                      <div className="mt-2.5">
+                        <a
+                          href={upiCheckout.upi_link}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Open UPI App
+                        </a>
+                      </div>
                     </div>
 
                     <ol className="space-y-2 rounded-xl border border-sky-100 bg-sky-50/70 p-3 text-xs text-slate-700">
@@ -649,7 +659,7 @@ export function OwnerPaywallScreen({
                         </span>
                         <span>
                           Paste the 12-digit UTR below and click{" "}
-                          <strong>&ldquo;Confirm &amp; Unlock&rdquo;</strong>
+                          <strong>&ldquo;Submit Payment for Verification&rdquo;</strong>
                         </span>
                       </li>
                     </ol>
@@ -723,7 +733,7 @@ export function OwnerPaywallScreen({
                       ) : (
                         <ShieldCheck className="h-4 w-4" />
                       )}
-                      Confirm &amp; Unlock
+                      Submit Payment for Verification
                     </button>
                   </div>
                 </div>

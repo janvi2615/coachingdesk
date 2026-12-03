@@ -524,6 +524,8 @@ def test_razorpay_hmac_verification_and_super_admin_upi_approval(monkeypatch) ->
 
 
 def test_platform_upi_id_and_env_pricing_no_hardcoded_fallback(monkeypatch) -> None:  # noqa: ANN001
+    assert Settings.model_fields["platform_upi_id"].default == ""
+    monkeypatch.delenv("PLATFORM_UPI_ID", raising=False)
     default_settings = Settings(_env_file=None)
     assert default_settings.platform_upi_id == ""
 
@@ -646,3 +648,135 @@ def test_platform_upi_id_and_env_pricing_no_hardcoded_fallback(monkeypatch) -> N
     assert body["upi_id"] == "merchant@okaxis"
     assert body["amount_inr"] == 500
     assert body["upi_link"].startswith("upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR")
+
+
+def test_student_and_teacher_blocked_with_institute_subscription_expired(monkeypatch) -> None:  # noqa: ANN001
+    inst_id = uuid4()
+    student_id = uuid4()
+    teacher_id = uuid4()
+    owner_id = uuid4()
+    now = datetime.now(UTC)
+
+    expired_snap = SubscriptionSnapshot(
+        institute_id=inst_id,
+        plan_code="trial_60d",
+        status="expired",
+        trial_started_at=now - timedelta(days=65),
+        trial_ends_at=now - timedelta(days=5),
+        current_period_ends_at=None,
+        manual_lock=False,
+        days_remaining=0,
+        is_blocked=True,
+        last_payment_id="",
+    )
+
+    async def _fake_get_sub(session, institute_id):  # noqa: ANN001, ANN202
+        return expired_snap
+
+    async def _fake_auth_student(session, *, phone_raw, pin):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            id=student_id,
+            user_id=None,
+            institute_id=inst_id,
+            full_name="Aarav Sharma",
+            phone_e164="+919876543210",
+        )
+
+    async def _fake_auth_staff(session, *, phone_raw, pin):  # noqa: ANN001, ANN202
+        return SimpleNamespace(
+            user_id=teacher_id,
+            full_name="Neha Teacher",
+            email="neha@apex.in",
+            phone_e164="+919811112222",
+        )
+
+    async def _fake_staff_blocked(session, *, user_id):  # noqa: ANN001, ANN202
+        return True
+
+    async def _fake_student_blocked(session, *, user_id, user_phone=None, institute_id=None):  # noqa: ANN001, ANN202
+        return True
+
+    async def _fake_accept_invites(session, **kwargs):  # noqa: ANN001, ANN202
+        return None
+
+    async def _fake_list_memberships(session, user_id):  # noqa: ANN001, ANN202
+        role = "owner" if user_id == owner_id else "faculty"
+        return [
+            SimpleNamespace(
+                institute_id=inst_id,
+                institute_name="Apex Academy",
+                institute_slug="apex-academy",
+                role=role,
+            )
+        ]
+
+    monkeypatch.setattr("coachingdesk.api.routes.auth.authenticate_student_by_pin", _fake_auth_student)
+    monkeypatch.setattr("coachingdesk.api.routes.auth.authenticate_staff_by_pin", _fake_auth_staff)
+    monkeypatch.setattr("coachingdesk.api.routes.auth.get_or_create_institute_subscription", _fake_get_sub)
+    monkeypatch.setattr("coachingdesk.api.routes.auth.is_staff_portal_blocked", _fake_staff_blocked)
+    monkeypatch.setattr("coachingdesk.api.routes.student_portal.is_student_portal_blocked", _fake_student_blocked)
+    monkeypatch.setattr("coachingdesk.api.routes.me.accept_pending_staff_invites", _fake_accept_invites)
+    monkeypatch.setattr("coachingdesk.api.routes.me.list_user_memberships", _fake_list_memberships)
+    monkeypatch.setattr("coachingdesk.api.routes.me.get_or_create_institute_subscription", _fake_get_sub)
+
+    app = create_app(
+        Settings(
+            _env_file=None,
+            supabase_url=TEST_SUPABASE_URL,
+            supabase_jwt_secret=TEST_SECRET,
+        )
+    )
+
+    async def _override_db():  # noqa: ANN202
+        yield _StubSession()
+
+    app.dependency_overrides[get_db_session] = _override_db
+    client = TestClient(app)
+
+    # 1. Student login blocked
+    stu_login = client.post(
+        "/v1/auth/student-login",
+        json={"phone": "+919876543210", "pin": "1234"},
+    )
+    assert stu_login.status_code == 403
+    assert stu_login.json()["error"]["code"] == "INSTITUTE_SUBSCRIPTION_EXPIRED"
+
+    # 2. Teacher PIN login blocked
+    staff_login = client.post(
+        "/v1/auth/staff-pin-login",
+        json={"phone": "+919811112222", "pin": "1234"},
+    )
+    assert staff_login.status_code == 403
+    assert staff_login.json()["error"]["code"] == "INSTITUTE_SUBSCRIPTION_EXPIRED"
+
+    # 3. Student overview blocked with INSTITUTE_SUBSCRIPTION_EXPIRED
+    student_tok = jwt.encode(
+        {
+            "sub": str(student_id),
+            "aud": "authenticated",
+            "iss": f"{TEST_SUPABASE_URL}/auth/v1",
+            "role": "student",
+            "student_id": str(student_id),
+            "institute_id": str(inst_id),
+            "phone": "+919876543210",
+            "exp": int((datetime.now(UTC) + timedelta(minutes=15)).timestamp()),
+        },
+        TEST_SECRET,
+        algorithm="HS256",
+    )
+    stu_overview = client.get(
+        "/v1/student/overview",
+        headers={"Authorization": f"Bearer {student_tok}"},
+    )
+    assert stu_overview.status_code == 403
+    assert stu_overview.json()["error"]["code"] == "INSTITUTE_SUBSCRIPTION_EXPIRED"
+
+    # 4. Teacher /v1/me blocked, Owner /v1/me still allowed to pay
+    teacher_tok = _issue_token(teacher_id, "neha@apex.in")
+    teacher_me = client.get("/v1/me", headers={"Authorization": f"Bearer {teacher_tok}"})
+    assert teacher_me.status_code == 403
+    assert teacher_me.json()["error"]["code"] == "INSTITUTE_SUBSCRIPTION_EXPIRED"
+
+    owner_tok = _issue_token(owner_id, "owner@apex.in")
+    owner_me = client.get("/v1/me", headers={"Authorization": f"Bearer {owner_tok}"})
+    assert owner_me.status_code == 200

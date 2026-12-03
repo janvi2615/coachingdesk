@@ -3,14 +3,19 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import RoleName, get_current_user, get_user_db_session
+from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import AuthenticatedUser
 from coachingdesk.db.operations_repo import accept_pending_staff_invites
 from coachingdesk.db.repositories import list_user_memberships
+from coachingdesk.db.subscriptions_repo import (
+    get_or_create_institute_subscription,
+    is_student_portal_blocked,
+)
 
 router = APIRouter(prefix="/v1", tags=["me"])
 
@@ -47,6 +52,17 @@ async def read_me(
 ) -> MeResponse:
     """Return the signed-in user and their active institute memberships."""
     if current_user.role == "student":
+        if await is_student_portal_blocked(
+            session,
+            user_id=current_user.user_id,
+            user_phone=current_user.phone,
+            institute_id=current_user.institute_id,
+        ):
+            raise ApiCodeError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+                message="Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+            )
         return MeResponse(
             user=UserProfile(id=current_user.user_id, email=current_user.email),
             memberships=[],
@@ -62,6 +78,19 @@ async def read_me(
         user_full_name=current_user.full_name,
     )
     records = await list_user_memberships(session, current_user.user_id)
+    if records and not any(record.role == "owner" for record in records) and not is_super_admin:
+        any_unblocked = False
+        for record in records:
+            snap = await get_or_create_institute_subscription(session, record.institute_id)
+            if not snap.is_blocked:
+                any_unblocked = True
+                break
+        if not any_unblocked:
+            raise ApiCodeError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+                message="Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+            )
     return MeResponse(
         user=UserProfile(id=current_user.user_id, email=current_user.email),
         memberships=[

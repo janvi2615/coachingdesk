@@ -871,6 +871,9 @@ export function App() {
     : null;
 
   if (!accessToken) {
+    if (subscriptionLockTriggered) {
+      return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+    }
     return (
       <AuthPage
         portalTab={portalTab}
@@ -897,6 +900,9 @@ export function App() {
   }
 
   if (meError && !meData) {
+    if (subscriptionLockTriggered) {
+      return <PortalMaintenanceScreen onSignOut={() => void handleSignOut()} />;
+    }
     return (
       <ErrorBanner
         title="Failed to Load Profile"

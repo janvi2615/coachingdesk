@@ -8,6 +8,7 @@ import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
 import { computeBatchRankForStudent } from "./lib/printProgressCard";
 import { enqueueOfflineAction, flushOfflineQueue, readOfflineQueue } from "./lib/offlineSync";
 import { SuperAdminDashboard } from "./pages/SuperAdminDashboard";
+import { StudentDashboard } from "./pages/dashboards/StudentDashboard";
 import type { SubscriptionStatusResponse, TestItem } from "./types/api";
 
 describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA", () => {
@@ -247,7 +248,10 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     await waitFor(() => {
       expect(screen.getByText("merchant@okaxis")).toBeInTheDocument();
     });
-    expect(screen.queryByRole("link", { name: /Open UPI App/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open UPI App/i })).toHaveAttribute(
+      "href",
+      "upi://pay?pa=merchant@okaxis&pn=CoachingDesk&am=500.00&cu=INR",
+    );
     expect(document.querySelector("canvas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Download QR/i })).toBeInTheDocument();
 
@@ -266,7 +270,7 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     expect(screen.getByText(/Copy the 12-digit UTR \/ Ref ID from payment history/i)).toBeInTheDocument();
     expect(screen.getByText(/Paste the 12-digit UTR below and click/i)).toBeInTheDocument();
 
-    const submitBtn = screen.getByRole("button", { name: /Confirm & Unlock/i });
+    const submitBtn = screen.getByRole("button", { name: /Submit Payment for Verification/i });
     expect(submitBtn).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText(/432198765432/i), "432198765432");
@@ -284,14 +288,54 @@ describe("Step 5: Progress Card Rank, Paywall, Super-Admin, Offline Sync & PWA",
     fetchMock.mockRestore();
   });
 
-  it("renders neutral maintenance screen for Teachers and Students without billing text", () => {
+  it("renders subscription expired lock screen for Teachers and Students without owner payment UI", () => {
     render(<PortalMaintenanceScreen onSignOut={vi.fn()} />);
 
-    expect(screen.getByText("Portal Temporarily Unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Coaching Subscription Expired")).toBeInTheDocument();
     expect(
-      screen.getByText("Scheduled maintenance is in progress. Please check back later."),
+      screen.getByText(
+        "Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+      ),
     ).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/trial|razorpay|subscribe|unpaid|billing/i);
+    expect(screen.getByRole("button", { name: /Logout/i })).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/razorpay|upi|qr|confirm & unlock|500|4999/i);
+  });
+
+  it("blocks StudentDashboard and shows lock screen when API returns INSTITUTE_SUBSCRIPTION_EXPIRED", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () =>
+        JSON.stringify({
+          error: {
+            code: "INSTITUTE_SUBSCRIPTION_EXPIRED",
+            message: "Coaching Subscription Expired",
+          },
+        }),
+    } as Response);
+
+    const onSignOut = vi.fn();
+    render(
+      <StudentDashboard
+        userEmail="+919876543210"
+        accessToken="stu-tok"
+        onSignOut={onSignOut}
+      />,
+    );
+
+    expect(await screen.findByText("Coaching Subscription Expired")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+      ),
+    ).toBeInTheDocument();
+    const logoutBtn = screen.getByRole("button", { name: /Logout/i });
+    expect(logoutBtn).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/razorpay|upi|qr|confirm & unlock/i);
+
+    await userEvent.setup().click(logoutBtn);
+    expect(onSignOut).toHaveBeenCalledTimes(1);
+    fetchMock.mockRestore();
   });
 
   it("renders Super-Admin Dashboard with institutes, payment logs, and 1-click controls", async () => {

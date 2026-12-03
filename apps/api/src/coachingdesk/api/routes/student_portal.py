@@ -184,18 +184,10 @@ async def read_student_overview(
         institute_id=current_user.institute_id,
     )
     if blocked:
-        return StudentOverviewResponse(
-            attendance_summary=StudentAttendanceSummary(
-                total_classes=0,
-                present_count=0,
-                late_count=0,
-                absent_count=0,
-                percentage=0,
-            ),
-            batches=[],
-            marks=[],
-            materials=[],
-            portal_unavailable=True,
+        raise ApiCodeError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+            message="Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
         )
 
     kwargs: dict[str, object] = {

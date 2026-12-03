@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coachingdesk.api.deps import get_db_session
+from coachingdesk.core.errors import ApiCodeError
 from coachingdesk.core.security import create_staff_access_token, create_student_access_token
 from coachingdesk.db.operations_repo import (
     InvalidCredentialsError,
@@ -17,6 +18,11 @@ from coachingdesk.db.operations_repo import (
     normalize_phone_e164,
 )
 from coachingdesk.db.session import set_rls_context
+from coachingdesk.db.subscriptions_repo import (
+    get_or_create_institute_subscription,
+    is_staff_portal_blocked,
+    is_student_portal_blocked,
+)
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
@@ -72,6 +78,22 @@ async def student_pin_login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
+
+    if student.institute_id is not None:
+        snap = await get_or_create_institute_subscription(session, student.institute_id)
+        blocked = snap.is_blocked
+    else:
+        blocked = await is_student_portal_blocked(
+            session,
+            user_id=student.user_id or student.id,
+            user_phone=student.phone_e164,
+        )
+    if blocked:
+        raise ApiCodeError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+            message="Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+        )
 
     settings = request.app.state.settings
     access_token = create_student_access_token(
@@ -136,6 +158,13 @@ async def staff_pin_login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
+
+    if await is_staff_portal_blocked(session, user_id=staff.user_id):
+        raise ApiCodeError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="INSTITUTE_SUBSCRIPTION_EXPIRED",
+            message="Coaching Subscription Expired — Please contact your coaching administrator to renew access.",
+        )
 
     settings = request.app.state.settings
     access_token = create_staff_access_token(

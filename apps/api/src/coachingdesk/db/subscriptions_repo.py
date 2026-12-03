@@ -523,6 +523,33 @@ async def is_student_portal_blocked(
     return True
 
 
+async def is_staff_portal_blocked(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+) -> bool:
+    """Return True if a non-owner staff user's institutes are all expired or locked."""
+    rows = (
+        await session.execute(
+            select(InstituteMembership.institute_id, InstituteMembership.role).where(
+                InstituteMembership.user_id == user_id,
+                InstituteMembership.is_active.is_(True),
+            )
+        )
+    ).all()
+    if not rows:
+        return False
+
+    if any(role == "owner" for _, role in rows):
+        return False
+
+    for inst_id in {inst_id for inst_id, _ in rows}:
+        snap = await get_or_create_institute_subscription(session, inst_id)
+        if not snap.is_blocked:
+            return False
+    return True
+
+
 async def list_all_institutes_for_super_admin(
     session: AsyncSession,
 ) -> list[SuperAdminInstituteItem]:
