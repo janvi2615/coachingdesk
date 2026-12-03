@@ -92,6 +92,21 @@ def test_student_pin_login_issues_token_usable_on_student_overview(monkeypatch) 
         }
 
     monkeypatch.setattr("coachingdesk.api.routes.auth.authenticate_student_by_pin", _fake_auth)
+
+    async def _fake_active_sub(session, institute_id):  # noqa: ANN001, ANN202
+        return SimpleNamespace(is_blocked=False)
+
+    async def _fake_not_blocked(session, **kwargs):  # noqa: ANN001, ANN202
+        return False
+
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.auth.get_or_create_institute_subscription",
+        _fake_active_sub,
+    )
+    monkeypatch.setattr(
+        "coachingdesk.api.routes.student_portal.is_student_portal_blocked",
+        _fake_not_blocked,
+    )
     monkeypatch.setattr(
         "coachingdesk.api.routes.student_portal.get_student_overview",
         _fake_overview,
