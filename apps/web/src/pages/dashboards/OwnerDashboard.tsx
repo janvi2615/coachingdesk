@@ -2217,6 +2217,38 @@ export function OwnerDashboard({
                       <span>Plan &amp; Billing</span>
                     </button>
                   </div>
+                  {memberships.length > 1 && (
+                    <div className="mt-4 border-t border-slate-100 pt-3">
+                      <p className="mb-2 text-xs font-extrabold tracking-wide text-slate-500 uppercase">
+                        Switch Institute
+                      </p>
+                      <div className="space-y-1.5">
+                        {memberships.map((m) => {
+                          const isCurrent = m.institute_id === activeMembership.institute_id;
+                          return (
+                            <button
+                              key={m.institute_id}
+                              type="button"
+                              onClick={() => {
+                                onSelectInstitute(m.institute_id);
+                                setShowMoreNav(false);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                                isCurrent
+                                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                                  : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              <span className="truncate">{m.institute_name}</span>
+                              <span className="ml-2 shrink-0 text-[11px] font-semibold text-slate-500">
+                                {m.student_count ?? 0} students · {m.batch_count ?? 0} batches
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

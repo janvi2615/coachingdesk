@@ -34,6 +34,8 @@ class InstituteMembershipItem(BaseModel):
     institute_name: str
     institute_slug: str
     role: RoleName
+    batch_count: int = 0
+    student_count: int = 0
 
 
 class MeResponse(BaseModel):
@@ -99,6 +101,8 @@ async def read_me(
                 institute_name=record.institute_name,
                 institute_slug=record.institute_slug,
                 role=record.role,  # type: ignore[arg-type]
+                batch_count=record.batch_count,
+                student_count=record.student_count,
             )
             for record in records
         ],

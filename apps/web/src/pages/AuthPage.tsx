@@ -212,7 +212,13 @@ export function AuthPage({
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Unable to sign in. Please check your credentials and try again.";
-      setErrorMessage(message);
+      if (authMode === "signup" && /already exists|already registered/i.test(message)) {
+        setAuthMode("signin");
+        setStaffLoginMethod("email");
+        setErrorMessage("Account already exists — please Sign In");
+      } else {
+        setErrorMessage(message);
+      }
     } finally {
       setSubmitting(false);
     }

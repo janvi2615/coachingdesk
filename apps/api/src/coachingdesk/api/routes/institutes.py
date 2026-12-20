@@ -13,6 +13,7 @@ from coachingdesk.core.security import AuthenticatedUser
 from coachingdesk.db.repositories import (
     DuplicateInstituteSlugError,
     create_institute_with_owner,
+    list_user_memberships,
 )
 
 router = APIRouter(prefix="/v1", tags=["institutes"])
@@ -30,6 +31,7 @@ class CreateInstituteRequest(BaseModel):
 
     name: str = Field(min_length=2, max_length=120)
     slug: str | None = Field(default=None, max_length=80)
+    confirm_new_institute: bool = False
 
     @field_validator("name")
     @classmethod
@@ -75,6 +77,12 @@ async def create_institute(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Student accounts cannot create institutes",
+        )
+    existing_memberships = await list_user_memberships(session, current_user.user_id)
+    if existing_memberships and not payload.confirm_new_institute:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You already belong to an existing coaching institute. Confirm if you intentionally want to create another institute.",
         )
     resolved_slug = payload.slug or _slugify(payload.name)
     if len(resolved_slug) < 2 or not _SLUG_PATTERN.match(resolved_slug):

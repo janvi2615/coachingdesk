@@ -75,6 +75,7 @@ interface RequestOptions {
   instituteId?: string;
   teacherMode?: boolean;
   body?: unknown;
+  timeoutMs?: number;
 }
 
 async function requestJson<T>(path: string, options: RequestOptions): Promise<T> {
@@ -94,19 +95,36 @@ async function requestJson<T>(path: string, options: RequestOptions): Promise<T>
     headers["Content-Type"] = "application/json";
   }
 
+  const controller =
+    typeof AbortController !== "undefined" && options.timeoutMs
+      ? new AbortController()
+      : null;
+  const timeoutId =
+    controller && options.timeoutMs
+      ? setTimeout(() => controller.abort(), options.timeoutMs)
+      : null;
+
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller?.signal,
     });
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
     throw new ApiRequestError(
       0,
-      "network_error",
-      "Unable to connect to server. Please check your internet connection or try again.",
+      isAbort ? "timeout" : "network_error",
+      isAbort
+        ? "Server is waking up. Please wait..."
+        : "Unable to connect to server. Please check your internet connection or try again.",
     );
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 
   const rawText = await response.text();
@@ -167,7 +185,7 @@ export function apiStaffPinLogin(
 }
 
 export function fetchMe(accessToken: string): Promise<MeResponse> {
-  return requestJson<MeResponse>("/v1/me", { accessToken });
+  return requestJson<MeResponse>("/v1/me", { accessToken, timeoutMs: 20_000 });
 }
 
 export function createInstitute(

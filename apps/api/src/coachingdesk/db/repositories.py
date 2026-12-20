@@ -4,11 +4,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coachingdesk.db.models import Institute, InstituteMembership, InstituteSubscription
+from coachingdesk.db.models import (
+    Batch,
+    Institute,
+    InstituteMembership,
+    InstituteSubscription,
+    Student,
+)
 
 
 class DuplicateInstituteSlugError(Exception):
@@ -23,10 +29,12 @@ class MembershipRecord:
     institute_name: str
     institute_slug: str
     role: str
+    batch_count: int = 0
+    student_count: int = 0
 
 
 async def list_user_memberships(session: AsyncSession, user_id: UUID) -> list[MembershipRecord]:
-    """Return all active institute memberships for the given user."""
+    """Return all active institute memberships for the given user with batch and student counts."""
     stmt = (
         select(
             Institute.id,
@@ -43,12 +51,43 @@ async def list_user_memberships(session: AsyncSession, user_id: UUID) -> list[Me
         .order_by(Institute.name.asc())
     )
     rows = (await session.execute(stmt)).all()
+    if not rows:
+        return []
+
+    institute_ids = [row.id for row in rows]
+    batch_counts_stmt = (
+        select(Batch.institute_id, func.count(Batch.id))
+        .where(
+            Batch.institute_id.in_(institute_ids),
+            Batch.is_active.is_(True),
+        )
+        .group_by(Batch.institute_id)
+    )
+    student_counts_stmt = (
+        select(Student.institute_id, func.count(Student.id))
+        .where(
+            Student.institute_id.in_(institute_ids),
+            Student.is_active.is_(True),
+        )
+        .group_by(Student.institute_id)
+    )
+    batch_counts = {
+        inst_id: int(cnt)
+        for inst_id, cnt in (await session.execute(batch_counts_stmt)).all()
+    }
+    student_counts = {
+        inst_id: int(cnt)
+        for inst_id, cnt in (await session.execute(student_counts_stmt)).all()
+    }
+
     return [
         MembershipRecord(
             institute_id=row.id,
             institute_name=row.name,
             institute_slug=row.slug,
             role=row.role,
+            batch_count=batch_counts.get(row.id, 0),
+            student_count=student_counts.get(row.id, 0),
         )
         for row in rows
     ]

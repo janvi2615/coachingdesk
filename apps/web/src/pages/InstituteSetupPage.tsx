@@ -1,11 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { ArrowRight, Building2, Eye, Loader2, RefreshCw, Sparkles } from "lucide-react";
 
+import { ApiRequestError } from "../lib/api";
 import { TopBar } from "../components/TopBar";
 
 interface InstituteSetupPageProps {
   userEmail: string | null;
-  onCreateInstitute: (payload: { name: string; slug: string }) => Promise<void>;
+  onCreateInstitute: (payload: {
+    name: string;
+    slug: string;
+    confirm_new_institute?: boolean;
+  }) => Promise<void>;
   onRefreshMemberships: () => Promise<void>;
   onPreviewStudentPortal: () => void;
   onSignOut: () => void;
@@ -32,6 +37,7 @@ export function InstituteSetupPage({
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmDuplicatePrompt, setConfirmDuplicatePrompt] = useState(false);
 
   function handleNameChange(nextName: string) {
     setName(nextName);
@@ -40,8 +46,7 @@ export function InstituteSetupPage({
     }
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitInstitute(confirmDuplicate: boolean) {
     setErrorMessage(null);
 
     const cleanedName = name.trim();
@@ -58,8 +63,20 @@ export function InstituteSetupPage({
 
     setSubmitting(true);
     try {
-      await onCreateInstitute({ name: cleanedName, slug: cleanedSlug });
+      await onCreateInstitute({
+        name: cleanedName,
+        slug: cleanedSlug,
+        ...(confirmDuplicate ? { confirm_new_institute: true } : {}),
+      });
+      setConfirmDuplicatePrompt(false);
     } catch (err) {
+      if (
+        err instanceof ApiRequestError &&
+        err.status === 409 &&
+        /already belong to an existing/i.test(err.message)
+      ) {
+        setConfirmDuplicatePrompt(true);
+      }
       const message =
         err instanceof Error
           ? err.message
@@ -68,6 +85,11 @@ export function InstituteSetupPage({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitInstitute(false);
   }
 
   async function handleRefresh() {
@@ -110,7 +132,27 @@ export function InstituteSetupPage({
               role="alert"
               className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 sm:text-sm"
             >
-              {errorMessage}
+              <p>{errorMessage}</p>
+              {confirmDuplicatePrompt && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void submitInstitute(true)}
+                    className="inline-flex min-h-[38px] items-center justify-center rounded-xl bg-rose-700 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-rose-800 disabled:opacity-60"
+                  >
+                    Yes, Create Another Institute
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleRefresh()}
+                    className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-rose-300 bg-white px-3.5 py-1.5 text-xs font-bold text-rose-800 transition hover:bg-rose-100"
+                  >
+                    Load Existing Institute
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

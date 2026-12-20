@@ -6,6 +6,7 @@ import { OwnerPaywallScreen } from "./components/OwnerPaywallScreen";
 import { PortalMaintenanceScreen } from "./components/PortalMaintenanceScreen";
 import { SuperAdminGateCard } from "./components/SuperAdminGateCard";
 import {
+  ApiRequestError,
   apiStaffPinLogin,
   apiStudentPinLogin,
   createInstitute,
@@ -30,13 +31,53 @@ import { SuperAdminDashboard } from "./pages/SuperAdminDashboard";
 import { OwnerDashboard } from "./pages/dashboards/OwnerDashboard";
 import { StudentDashboard } from "./pages/dashboards/StudentDashboard";
 import { TeacherDashboard } from "./pages/dashboards/TeacherDashboard";
-import type { LoginPortalTab, MeResponse, StaffRole, SubscriptionStatusResponse } from "./types/api";
+import type {
+  InstituteMembership,
+  LoginPortalTab,
+  MeResponse,
+  StaffRole,
+  SubscriptionStatusResponse,
+} from "./types/api";
 
 const PORTAL_TAB_STORAGE_KEY = "coachingdesk_portal_tab";
 const SELECTED_INSTITUTE_STORAGE_KEY = "coachingdesk_selected_institute";
 const STUDENT_SESSION_STORAGE_KEY = "coachingdesk_student_session";
 const STAFF_PIN_TOKEN_STORAGE_KEY = "coachingdesk_staff_pin_token";
 const ACTIVE_ROLE_STORAGE_KEY = "coachingdesk_active_role";
+
+export const ME_RETRY_DELAYS_MS = [10_000, 15_000, 20_000];
+
+export function selectPreferredInstitute(
+  memberships: InstituteMembership[],
+  currentId: string | null,
+): InstituteMembership | null {
+  if (memberships.length === 0) {
+    return null;
+  }
+  const hasRealData = (m: InstituteMembership) =>
+    (m.batch_count ?? 0) > 0 || (m.student_count ?? 0) > 0;
+  const dataScore = (m: InstituteMembership) =>
+    (m.student_count ?? 0) + (m.batch_count ?? 0);
+
+  let bestDataInstitute: InstituteMembership | null = null;
+  for (const membership of memberships) {
+    if (hasRealData(membership)) {
+      if (!bestDataInstitute || dataScore(membership) > dataScore(bestDataInstitute)) {
+        bestDataInstitute = membership;
+      }
+    }
+  }
+
+  const matched = currentId
+    ? memberships.find((m) => m.institute_id === currentId)
+    : undefined;
+
+  if (matched && (hasRealData(matched) || !bestDataInstitute)) {
+    return matched;
+  }
+
+  return bestDataInstitute ?? memberships[0];
+}
 
 type AuthChannel = "supabase" | "staff_pin" | "student" | null;
 type AppRole = "owner" | "teacher" | "student";
@@ -318,6 +359,9 @@ export function App() {
   );
   const [meData, setMeData] = useState<MeResponse | null>(null);
   const [meLoading, setMeLoading] = useState<boolean>(false);
+  const [meLoadingMessage, setMeLoadingMessage] = useState<string>(
+    "Loading your coaching workspace...",
+  );
   const [meError, setMeError] = useState<string | null>(null);
   const [selectedInstituteId, setSelectedInstituteId] = useState<string | null>(() =>
     readStoredInstituteId(),
@@ -392,45 +436,100 @@ export function App() {
     }
   }, [supabase]);
 
-  const loadMe = useCallback(async (token: string, expectedChannel?: AuthChannel) => {
-    const requestSeq = ++loadRequestSeqRef.current;
-    setMeLoading(true);
-    setMeError(null);
-    try {
-      const data = await fetchMe(token);
-      if (loadRequestSeqRef.current !== requestSeq) {
-        return;
+  const loadMe = useCallback(
+    async (token: string, expectedChannel?: AuthChannel) => {
+      const requestSeq = ++loadRequestSeqRef.current;
+      setMeLoading(true);
+      setMeLoadingMessage("Loading your coaching workspace...");
+      setMeError(null);
+
+      let activeToken = token;
+      let refreshedOnce = false;
+      let attempt = 0;
+
+      try {
+        while (true) {
+          try {
+            const data = await fetchMe(activeToken);
+            if (loadRequestSeqRef.current !== requestSeq) {
+              return;
+            }
+            if (expectedChannel && authChannelRef.current !== expectedChannel) {
+              return;
+            }
+            if (authChannelRef.current === "student") {
+              return;
+            }
+            const memberships = Array.isArray(data?.memberships) ? data.memberships : [];
+            setMeData({ ...data, memberships });
+            setOwnerViewAsTeacher(false);
+            setSelectedInstituteId((current) => {
+              const chosen = selectPreferredInstitute(memberships, current);
+              const chosenId = chosen?.institute_id ?? null;
+              writeStoredInstituteId(chosenId);
+              writeStoredActiveRole(chosen ? resolveMembershipAppRole(chosen.role) : null);
+              return chosenId;
+            });
+            return;
+          } catch (err) {
+            if (loadRequestSeqRef.current !== requestSeq) {
+              return;
+            }
+            if (expectedChannel && authChannelRef.current !== expectedChannel) {
+              return;
+            }
+
+            const status = err instanceof ApiRequestError ? err.status : 0;
+            const isTransient = status === 0 || status >= 500;
+
+            if (
+              status === 401 &&
+              !refreshedOnce &&
+              authChannelRef.current === "supabase" &&
+              supabase &&
+              typeof supabase.auth.refreshSession === "function"
+            ) {
+              refreshedOnce = true;
+              try {
+                const { data: refreshed } = await supabase.auth.refreshSession();
+                const nextToken = refreshed?.session?.access_token;
+                if (nextToken && loadRequestSeqRef.current === requestSeq) {
+                  activeToken = nextToken;
+                  setAccessToken(nextToken);
+                  continue;
+                }
+              } catch {
+                // Fall through to error display below.
+              }
+            }
+
+            if (isTransient && attempt < ME_RETRY_DELAYS_MS.length) {
+              const delayMs = ME_RETRY_DELAYS_MS[attempt];
+              attempt += 1;
+              setMeLoadingMessage("Server wake up ho raha hai, please wait...");
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+              if (loadRequestSeqRef.current !== requestSeq) {
+                return;
+              }
+              continue;
+            }
+
+            const message =
+              err instanceof Error
+                ? err.message
+                : "Unable to load your profile. Please try again.";
+            setMeError(message);
+            return;
+          }
+        }
+      } finally {
+        if (loadRequestSeqRef.current === requestSeq) {
+          setMeLoading(false);
+        }
       }
-      if (expectedChannel && authChannelRef.current !== expectedChannel) {
-        return;
-      }
-      if (authChannelRef.current === "student") {
-        return;
-      }
-      const memberships = Array.isArray(data?.memberships) ? data.memberships : [];
-      setMeData({ ...data, memberships });
-      setOwnerViewAsTeacher(false);
-      setSelectedInstituteId((current) => {
-        const matched = current ? memberships.find((m) => m.institute_id === current) : undefined;
-        const chosen = matched ?? memberships[0];
-        const chosenId = chosen?.institute_id ?? null;
-        writeStoredInstituteId(chosenId);
-        writeStoredActiveRole(chosen ? resolveMembershipAppRole(chosen.role) : null);
-        return chosenId;
-      });
-    } catch (err) {
-      if (loadRequestSeqRef.current !== requestSeq) {
-        return;
-      }
-      const message =
-        err instanceof Error ? err.message : "Unable to load your profile. Please try again.";
-      setMeError(message);
-    } finally {
-      if (loadRequestSeqRef.current === requestSeq) {
-        setMeLoading(false);
-      }
-    }
-  }, []);
+    },
+    [supabase],
+  );
 
   useEffect(() => {
     const storedStaffPinToken =
@@ -709,7 +808,17 @@ export function App() {
           password: params.password,
         });
         if (error) {
+          if (/already registered|already exists|user already/i.test(error.message)) {
+            throw new Error("Account already exists — please Sign In");
+          }
           throw new Error(error.message);
+        }
+        if (
+          data.user &&
+          Array.isArray(data.user.identities) &&
+          data.user.identities.length === 0
+        ) {
+          throw new Error("Account already exists — please Sign In");
         }
         if (!data.session) {
           authChannelRef.current = null;
@@ -747,7 +856,11 @@ export function App() {
     clearAllStorageKeys();
   }
 
-  async function handleCreateInstitute(payload: { name: string; slug: string }) {
+  async function handleCreateInstitute(payload: {
+    name: string;
+    slug: string;
+    confirm_new_institute?: boolean;
+  }) {
     if (!accessToken) {
       throw new Error("Your session has expired. Please sign in again.");
     }
@@ -896,7 +1009,7 @@ export function App() {
   }
 
   if (meLoading && !meData) {
-    return <LoadingScreen message="Loading your coaching workspace..." />;
+    return <LoadingScreen message={meLoadingMessage} />;
   }
 
   if (meError && !meData) {
@@ -917,7 +1030,7 @@ export function App() {
     return <LoadingScreen />;
   }
 
-  if (meData.is_super_admin && !superAdminOwnerFallback) {
+  if (isSuperAdminRoute && meData.is_super_admin && !superAdminOwnerFallback) {
     if (superAdminVerified) {
       return (
         <SuperAdminDashboard

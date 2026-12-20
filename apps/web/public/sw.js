@@ -1,4 +1,4 @@
-const CACHE_NAME = "coachingdesk-shell-v4";
+const CACHE_NAME = "coachingdesk-shell-v5";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -100,7 +100,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) {
+  if (url.hostname.endsWith("supabase.co") || url.origin !== self.location.origin) {
     return;
   }
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {

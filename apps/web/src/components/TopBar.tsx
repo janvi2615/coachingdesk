@@ -122,7 +122,9 @@ export function TopBar({
               >
                 {memberships.map((membership) => (
                   <option key={membership.institute_id} value={membership.institute_id}>
-                    {membership.institute_name}
+                    {memberships.length > 1
+                      ? `${membership.institute_name} (${membership.student_count ?? 0} students · ${membership.batch_count ?? 0} batches)`
+                      : membership.institute_name}
                   </option>
                 ))}
               </select>

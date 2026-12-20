@@ -37,6 +37,8 @@ export interface InstituteMembership {
   institute_name: string;
   institute_slug: string;
   role: StaffRole;
+  batch_count?: number;
+  student_count?: number;
 }
 
 export interface MeResponse {
@@ -48,6 +50,7 @@ export interface MeResponse {
 export interface CreateInstitutePayload {
   name: string;
   slug?: string;
+  confirm_new_institute?: boolean;
 }
 
 export interface CreateInstituteResponse {
